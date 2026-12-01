@@ -16,6 +16,7 @@ policy. Start here; every canonical record is reachable from this map.
 | Understand the launch paths | [Deployment view](arc42/diagrams/deployment-view.mmd) |
 | Read (or add) architecture decisions | [ADR index (arc42 §9)](arc42/README.md#9-architecture-decisions) |
 | Build, check and validate locally | [Local validation runbook](runbooks/local-validation.md) |
+| Follow the coding rules | [Coding standards](coding-standards.md) |
 | Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Report a vulnerability | [SECURITY.md](../SECURITY.md) |
 
