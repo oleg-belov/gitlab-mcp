@@ -1,0 +1,37 @@
+# Shared toolchain and task entry points (GLM-04).
+# Outside contributors: `mise install`, then `mise run check|test|build|smoke`.
+# CI (GitHub Actions) runs the same tasks via jdx/mise-action.
+
+[tools]
+go = "1.27.4"
+
+[tasks.check]
+description = "Structural checks: gofmt, vet, docs links and diagram embeds"
+run = """
+  unformatted="$(gofmt -l .)"
+  if [ -n "$unformatted" ]; then
+    echo "gofmt needed for:" >&2; echo "$unformatted" >&2; exit 1
+  fi
+  go vet ./...
+  scripts/check-docs.sh
+"""
+
+[tasks.test]
+description = "Unit tests with the race detector"
+run = "go test -race ./..."
+
+[tasks.build]
+description = "Build bin/gitlab-mcp for the local platform"
+run = """
+  mkdir -p bin
+  go build -trimpath -ldflags "-s -w" -o bin/gitlab-mcp ./cmd/gitlab-mcp
+"""
+
+[tasks.smoke]
+description = "MCP initialize handshake against the built binary"
+depends = ["build"]
+run = "scripts/mcp-smoke.sh"
+
+[tasks.advisories]
+description = "Dependency advisory scan (govulncheck)"
+run = "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./..."
