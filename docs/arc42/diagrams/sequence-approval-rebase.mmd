@@ -1,0 +1,30 @@
+sequenceDiagram
+    autonumber
+    participant A as MCP client + agent
+    participant S as gitlab-mcp
+    participant O as Operator (human channel)
+    participant G as GitLab
+
+    A->>S: rebase.preview(project, source, target?)
+    S->>G: read source head + resolved target head
+    S->>S: bind preview: operation, payload digest,<br/>policy revision, source/target heads, expiry
+    S-->>A: preview + approval request id (nothing executed)
+
+    Note over A,O: the agent context has no route to step 5 (ADR-0001)
+
+    O->>S: approve(request id) — operator-only channel
+    S->>S: verify binding: policy unchanged · heads unchanged ·<br/>not expired · not replayed · single execution
+    alt verification fails (expired / replayed / stale state)
+        S-->>A: denied, zero writes; staged entry discarded
+    else verification passes
+        S->>G: fetch source + target into managed workspace
+        S->>S: rebase source onto target (conflicts → abort, surface to operator)
+        S->>G: push rebased branch, lease = approved source head
+        alt lease lost (competing update) or push denied (protected ref)
+            S-->>A: failed safely, GitLab unchanged; new preview required
+        else push accepted
+            S-->>A: outcome + sanitized result; approval recorded single-use
+        end
+    end
+
+    Note over S,G: lost response after push → runbook reconciliation (GLM-14)

@@ -1,0 +1,27 @@
+flowchart TB
+    title["C4 container view · gitlab-mcp process · Proposed"]
+
+    subgraph proc["gitlab-mcp process (Go binary / container, stdio only)"]
+        endpoint["MCP endpoint<br/>[modelcontextprotocol/go-sdk]<br/>tools · resources · prompts"]
+        policy["Policy engine<br/>loads + validates org config,<br/>resolves precedence, computes policy revision"]
+        caps["Capability gate<br/>dedicated identity, token scope,<br/>per-project effective capabilities (GLM-07)"]
+        api["GitLab REST client<br/>HTTPS boundary: fixed origin,<br/>internal CA, no redirects, timeouts (GLM-06)"]
+        approval["Approval ledger<br/>stages previews, binds confirmations,<br/>enforces expiry + single-use (GLM-10)"]
+        git["Git worker<br/>bounded fetch / rebase / lease-push<br/>in the managed workspace (GLM-12)"]
+        ws["Managed workspace<br/>the only writable directory"]
+    end
+
+    gitlab["Self-managed GitLab<br/>[REST API · Git over HTTPS]"]
+
+    endpoint -- "resolve policy once at startup" --> policy
+    policy -- "effective policy + revision" --> caps
+    endpoint -- "every tool call is re-checked" --> caps
+    caps -- "authorized read calls" --> api
+    endpoint -- "write tools route through" --> approval
+    approval -- "verified write executes" --> caps
+    api -- "origin-pinned HTTPS, no redirects" --> gitlab
+    git -- "fetch + lease push, fixed arg shapes" --> gitlab
+    approval -- "binds preview to exact commits" --> git
+    git --- ws
+
+    style ws fill:#f6f8fa,stroke:#0969da,stroke-dasharray: 6 4

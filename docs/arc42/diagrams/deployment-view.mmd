@@ -1,0 +1,29 @@
+flowchart LR
+    title["Deployment view · launch paths · Proposed (qualified in GLM-09/GLM-16)"]
+
+    subgraph standalone["Standalone binary launch — read-only"]
+        bin["./gitlab-mcp<br/>stdio MCP server<br/>writes disabled regardless of credentials"]
+        hostfs["Host filesystem<br/>no repo checkout required"]
+    end
+
+    subgraph docker["Docker launch — write-capable when qualified (GLM-09)"]
+        ctr["gitlab-mcp container<br/>non-root · pinned version<br/>writes enabled only under this profile"]
+        net["Network enforcement<br/>egress restricted to the configured GitLab origin<br/>(applies to server process and git children)"]
+        ws["Managed workspace volume<br/>read/write — the only writable mount"]
+    end
+
+    config["Organization policy file<br/>(schema-versioned, read-only mount)<br/>+ secrets loaded separately"]
+    gitlab["Self-managed GitLab<br/>origin-pinned HTTPS"]
+
+    operator["Operator"]
+
+    operator -- "starts either launch path with the same config" --> standalone
+    operator -- "starts either launch path with the same config" --> docker
+    config -. "mounted read-only" .-> bin
+    config -. "mounted read-only" .-> ctr
+    bin -- "review reads only" --> gitlab
+    ctr --> net
+    net -- "REST + git, approved origin only" --> gitlab
+
+    style standalone fill:#f6f8fa,stroke:#0969da
+    style docker fill:#fff8c5,stroke:#9a6700
