@@ -93,7 +93,8 @@ func run(ctx context.Context, configPath, approvalStore string) error {
 			return err
 		}
 		tools.Register(server, deps)
-		slog.Info("review-read tools registered",
+		tools.RegisterPrompts(server, deps)
+		slog.Info("review-read tools and workflow prompts registered",
 			"projects", len(deps.Effective.Projects), "revision", deps.Effective.Revision)
 
 		if approvalStore != "" {
