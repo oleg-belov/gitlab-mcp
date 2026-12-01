@@ -1,11 +1,10 @@
 # Coding standards
 
-Public, self-contained project rules. They are derived from Eu-Prosper
-Engineering's development workflow, coding standards and Go knowledge guides
-(kit revision `4f4dc1c04a7196e89a9112f0fe3e3ab87916cd31`, checked 2026-12-01),
-reduced to what a public checkout can enforce. These rules take precedence over
-generic style guides; where a rule is not listed here, follow idiomatic Go
-(https://go.dev/doc/effective_go) and the surrounding code.
+These project rules adapt Eu-Prosper Engineering's development workflow and
+Go guidance, checked against kit revision
+`4f4dc1c04a7196e89a9112f0fe3e3ab87916cd31-dirty-f707b8b105` on 2026-12-01.
+For general Go conventions, follow the surrounding code and the
+[Go code review comments](https://go.dev/wiki/CodeReviewComments).
 
 ## Development workflow
 
@@ -30,17 +29,24 @@ generic style guides; where a rule is not listed here, follow idiomatic Go
   engine, the GitLab client and the Git worker as separate packages with
   explicit interfaces. Choose the smallest useful module change; trace real
   consumers before introducing a seam.
+- **Interfaces and lifetime.** Define small interfaces near their consumers
+  when there is a real substitution need. Pass the request context through MCP,
+  HTTP, and Git calls. The owner of each goroutine or subprocess provides a
+  deadline or cancellation path and accounts for cleanup on failure.
 - **Input validation.** Validate at the real boundary (tool inputs, config
   files, GitLab responses): distinguish omitted from zero, bound sizes, and
   return structured errors instead of panics. Untrusted content (GitLab diffs,
   comments, template text, branch names) is length-bounded and never executed.
 - **Fail closed.** Security checks (project allowlists, capabilities, approvals,
   egress) reject on unknown evidence. Never widen GitLab permissions.
-- **Credential hygiene.** Secrets live outside the config file, are loaded
-  separately and are never logged; error paths redact. If a string may carry a
-  credential, it does not pass through `log`/`slog` unredacted.
-- **Errors.** Wrap with `%w` and actionable context; user-facing tool errors
-  carry sanitized messages, details go to stderr logs.
+- **Credential hygiene.** Load credentials separately from policy and use
+  redacted diagnostics. Treat malformed credential configuration as sensitive.
+  Name the field in errors and omit its submitted value. Keep credentials out
+  of tool payloads, previews and fixtures.
+- **Errors and retries.** Preserve causes with `%w` where callers classify them
+  using `errors.Is` or `errors.As`. Return sanitized tool errors and send
+  diagnostic output to stderr. Reconcile an uncertain write outcome before
+  repeating an operation that can create a second effect.
 - **Go version.** The toolchain is pinned in `mise.toml`; do not require a newer
   language version in package code without updating the pin.
 
@@ -53,6 +59,10 @@ generic style guides; where a rule is not listed here, follow idiomatic Go
   to runbooks.
 - Include the denial cases with the happy path: expired, stale, unauthorized,
   oversized. Security code without denial tests is unfinished.
+- Prove behavior through the boundary the user crosses. For write readiness,
+  check the running server's tool registration, the separate operator process,
+  and the Git executable and permissions in the supported launch profile as
+  applicable. Record fixture proof and deployment qualification independently.
 - Race detector is on (`mise run test`); avoid goroutine leaks in tests —
   cancel contexts and close sessions.
 
@@ -71,7 +81,7 @@ generic style guides; where a rule is not listed here, follow idiomatic Go
 
 | Rule | Enforcement |
 | --- | --- |
-| Formatting, vet, docs links, diagram sync | `mise run check` (CI) |
+| Formatting, vet, docs links, diagram sync, shared skill paths | `mise run check` (CI) |
 | Behavior + denial paths | `mise run test` (CI) |
 | Advisories | `mise run advisories` + Dependabot (CI) |
 | Judgment calls (boundaries, validation quality) | human + agent review per [AGENTS.md](../AGENTS.md) |

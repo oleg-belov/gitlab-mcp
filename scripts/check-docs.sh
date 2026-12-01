@@ -4,6 +4,7 @@
 # 2. Every Mermaid block embedded in docs/arc42/README.md matches the editable
 #    source in docs/arc42/diagrams/*.mmd (each source embedded exactly once,
 #    compared modulo trailing whitespace and CR).
+# 3. Codex and Claude Code resolve to the same project skill definitions.
 # Run via `mise run check` or directly. No network, no third-party tools.
 set -euo pipefail
 
@@ -35,6 +36,16 @@ done < <(
         awk -v f="$md" -F'\t' '{ print f "\t" $2 "\t" $1 }'
     done
 )
+
+echo "==> docs: checking project skill paths"
+for skill in .agents/skills/*/SKILL.md; do
+  [ -f "$skill" ] || continue
+  name="$(basename "$(dirname "$skill")")"
+  if [ ! "$skill" -ef ".claude/skills/$name/SKILL.md" ]; then
+    echo "FAIL: .claude/skills/$name must point to .agents/skills/$name" >&2
+    fail=1
+  fi
+done
 
 echo "==> docs: checking mermaid embeds match editable sources"
 arc="docs/arc42/README.md"

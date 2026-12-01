@@ -15,9 +15,15 @@ Concise entry point. The full public rules live in
 | Build binary | `mise run build` → `bin/gitlab-mcp` |
 | MCP initialize smoke test | `mise run smoke` |
 | Dependency advisory scan | `mise run advisories` |
+| Full CI sequence | `mise run ci` |
 
 Run `mise run check && mise run test` before declaring work done; both must pass,
 and each commit should leave them green (commits are checkpoints).
+
+## Project skills
+
+- Implement or refactor Go behavior with [gitlab-mcp-go-development](.agents/skills/gitlab-mcp-go-development/SKILL.md).
+- Review Go changes or release readiness with [gitlab-mcp-go-review](.agents/skills/gitlab-mcp-go-review/SKILL.md).
 
 ## Where knowledge lives (owners)
 
@@ -52,11 +58,7 @@ record; `mise run check` fails when they drift. Do not hand-edit the fenced
 
 ## For maintainers with the Engineering kit (optional)
 
-This public checkout is self-contained: nothing requires the private kit.
-Maintainers who have it installed may use its skills where applicable —
-`code-review` / `engineering-review` for review, `tdd` and `test-audit` for
-tests, wiki upkeep and writing guidance for docs — following the kit's own
-onboarding (`AGENTS.md` in the kit) and its documented `doctor` setup check.
-Project rules in `docs/coding-standards.md` take precedence; the kit provides
-method, not overrides. Record the kit revision used for derivation in
-`docs/coding-standards.md`.
+Use the Engineering kit's applicable Go knowledge guides and shared review,
+testing, or wiki skills if installed. Follow the kit's onboarding and doctor
+instructions for the shared installation. Project standards and checks are
+available in every checkout.

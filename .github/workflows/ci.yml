@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   checks:
-    name: check · test · build · smoke
+    name: check · test · build · smoke · advisories
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,17 +25,5 @@ jobs:
           install: true
           cache: true
 
-      - name: Structural checks
-        run: mise run check
-
-      - name: Unit tests (race detector)
-        run: mise run test
-
-      - name: Build
-        run: mise run build
-
-      - name: MCP initialize smoke test
-        run: mise run smoke
-
-      - name: Dependency advisory scan
-        run: mise run advisories
+      - name: Validate the checkout
+        run: mise run ci

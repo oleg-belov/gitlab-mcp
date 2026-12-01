@@ -18,6 +18,9 @@ No GitLab instance, tokens or private tooling are required to build or run the
 checks. See the [local validation runbook](docs/runbooks/local-validation.md)
 for the full clean-checkout procedure.
 
+Run `mise run ci` for the same sequence as GitHub Actions, including the MCP
+smoke test and advisory scan.
+
 ## How to submit changes
 
 1. **Open an issue first** for anything that is not an obvious bugfix, so the
@@ -54,6 +57,11 @@ for the full clean-checkout procedure.
 
 ## Architecture and knowledge
 
+- [Go coding standards](docs/coding-standards.md) for contributors and reviewers.
+- [Project skills](AGENTS.md#project-skills) for Go implementation and review.
+  They are checked in for [Codex](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
+  and [Claude Code](https://code.claude.com/docs/en/skills#choose-where-skills-load).
+  Both use the same repository-owned skill files under the project license.
 - [Documentation map](docs/README.md) — canonical records and ownership
 - [arc42 architecture record](docs/arc42/README.md) — including
   [architecture constraints](docs/arc42/README.md#2-architecture-constraints)

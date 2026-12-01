@@ -6,8 +6,9 @@
 go = "1.27.4"
 
 [tasks.check]
-description = "Structural checks: gofmt, vet, docs links and diagram embeds"
+description = "Structural checks: gofmt, vet, docs, diagrams and project skills"
 run = """
+  set -e
   unformatted="$(gofmt -l .)"
   if [ -n "$unformatted" ]; then
     echo "gofmt needed for:" >&2; echo "$unformatted" >&2; exit 1
@@ -21,10 +22,12 @@ description = "Unit tests with the race detector"
 run = "go test -race ./..."
 
 [tasks.build]
-description = "Build bin/gitlab-mcp for the local platform"
+description = "Build gitlab-mcp for the local platform"
 run = """
-  mkdir -p bin
-  go build -trimpath -ldflags "-s -w" -o bin/gitlab-mcp ./cmd/gitlab-mcp
+  set -e
+  bin="${GITLAB_MCP_BIN:-bin/gitlab-mcp}"
+  mkdir -p "$(dirname "$bin")"
+  go build -trimpath -ldflags "-s -w" -o "$bin" ./cmd/gitlab-mcp
 """
 
 [tasks.smoke]
@@ -35,6 +38,16 @@ run = "scripts/mcp-smoke.sh"
 [tasks.advisories]
 description = "Dependency advisory scan (govulncheck)"
 run = "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./..."
+
+[tasks.ci]
+description = "Run the same validation as GitHub Actions"
+run = """
+  set -e
+  mise run check
+  mise run test
+  mise run smoke
+  mise run advisories
+"""
 
 [tasks.docker-build]
 description = "Build the container image (same revision as the binary)"
