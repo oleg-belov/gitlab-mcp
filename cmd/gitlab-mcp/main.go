@@ -21,7 +21,10 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -73,19 +76,58 @@ func main() {
 }
 
 func run(ctx context.Context, configPath string) error {
+	server := newServer(version())
+
 	if configPath != "" {
-		eff, err := config.Load(configPath)
+		deps, err := buildDeps(configPath)
 		if err != nil {
 			return err
 		}
-		slog.Info("organization policy loaded",
-			"revision", eff.Revision, "projects", len(eff.Projects))
+		tools.Register(server, deps)
+		slog.Info("review-read tools registered",
+			"projects", len(deps.Effective.Projects), "revision", deps.Effective.Revision)
 	} else {
-		slog.Info("no organization policy configured; running with defaults")
+		slog.Info("no organization policy configured; running with defaults and no tools")
 	}
+
 	v := version()
 	slog.Info("serving MCP over stdio", "name", serverName, "version", v)
-	return newServer(v).Run(ctx, &mcp.StdioTransport{})
+	return server.Run(ctx, &mcp.StdioTransport{})
+}
+
+// buildDeps resolves policy, secrets and the GitLab boundary once at startup.
+// Secrets come from the environment only; missing secrets fail closed.
+func buildDeps(configPath string) (tools.Deps, error) {
+	eff, err := config.Load(configPath)
+	if err != nil {
+		return tools.Deps{}, err
+	}
+	token := os.Getenv(eff.File.Gitlab.TokenEnv)
+	if token == "" {
+		return tools.Deps{}, fmt.Errorf(
+			"secret: environment variable %s is not set (reads require a dedicated GitLab token)",
+			eff.File.Gitlab.TokenEnv)
+	}
+	var caCert []byte
+	if path := eff.File.Gitlab.CACertificate; path != "" {
+		if caCert, err = os.ReadFile(path); err != nil { //nolint:gosec // operator-configured path
+			return tools.Deps{}, fmt.Errorf("ca certificate: %w", err)
+		}
+	}
+	client, err := gitlab.New(gitlab.Options{
+		Origin:     eff.File.Gitlab.Origin,
+		PathPrefix: eff.File.Gitlab.PathPrefix,
+		CACert:     caCert,
+		Token:      token,
+	})
+	if err != nil {
+		return tools.Deps{}, err
+	}
+	return tools.Deps{
+		Effective: eff,
+		GitLab:    client,
+		Gate:      capabilities.NewGate(eff, client),
+	}, nil
 }
 
 // runValidate implements the preflight command: full policy validation and a

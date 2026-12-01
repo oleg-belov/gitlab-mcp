@@ -256,3 +256,29 @@ func (c *Client) RepoFile(ctx context.Context, project, ref, filePath string) (*
 	}
 	return &out, nil
 }
+
+// ListBranches returns the project's branches, bounded by the client's
+// pagination limits.
+func (c *Client) ListBranches(ctx context.Context, project string) ([]Branch, bool, error) {
+	var out []Branch
+	path := "/projects/" + url.PathEscape(project) + "/repository/branches"
+	truncated, err := c.getPaged(ctx, http.MethodGet, path, nil, &out)
+	return out, truncated, err
+}
+
+// MRVersionDetail is one diff version including its file diffs.
+type MRVersionDetail struct {
+	MRVersion
+	Diffs []Diff `json:"diffs"`
+}
+
+// MRVersionDiff returns one MR diff version with its file diffs.
+func (c *Client) MRVersionDiff(ctx context.Context, project string, iid, versionID int) (*MRVersionDetail, error) {
+	var out MRVersionDetail
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/versions/%d",
+		url.PathEscape(project), iid, versionID)
+	if _, err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
