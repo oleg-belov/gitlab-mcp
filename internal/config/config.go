@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -65,9 +66,9 @@ type Gitlab struct {
 	PathPrefix string `yaml:"pathPrefix,omitempty"`
 	// CACertificate optionally points at a PEM bundle for the internal CA.
 	CACertificate string `yaml:"caCertificate,omitempty"`
-	// TokenEnv names the environment variable carrying the GitLab token.
+	// TokenEnv optionally names the environment variable carrying the GitLab token.
 	// The value is loaded separately at serve time and never logged.
-	TokenEnv string `yaml:"tokenEnv"`
+	TokenEnv string `yaml:"tokenEnv,omitempty"`
 	// Proxy is an optional, deliberate forward-proxy URL (e.g.
 	// http://proxy.internal:3128) for deployments whose approved egress path
 	// routes through one. When unset, the client connects directly and
@@ -190,6 +191,14 @@ func validate(f *File) error {
 	if err := validateGitlab(&f.Gitlab); err != nil {
 		return err
 	}
+	// Fail closed on approval counts the channel cannot honor: the ledger
+	// records a single operator confirmation and cannot yet authenticate
+	// distinct approvers, so a configured count above 1 would display an
+	// enforcement the server cannot perform (GLM-10).
+	if f.Defaults.RequiredApprovals > 1 {
+		return fmt.Errorf("config: defaults.requiredApprovals %d exceeds the supported maximum of 1: the approval channel cannot yet authenticate distinct approvers",
+			f.Defaults.RequiredApprovals)
+	}
 	if len(f.Projects) == 0 {
 		return fmt.Errorf("config: projects must list at least one project")
 	}
@@ -224,8 +233,8 @@ func validateGitlab(g *Gitlab) error {
 	if g.PathPrefix != "" && (!strings.HasPrefix(g.PathPrefix, "/") || strings.HasSuffix(g.PathPrefix, "/")) {
 		return fmt.Errorf("config: gitlab.pathPrefix must start with / and not end with /")
 	}
-	if !envVarRe.MatchString(g.TokenEnv) {
-		return fmt.Errorf("config: gitlab.tokenEnv %q must be an environment variable name (A-Z0-9_)", g.TokenEnv)
+	if g.TokenEnv != "" && !envVarRe.MatchString(g.TokenEnv) {
+		return errors.New("config: gitlab.tokenEnv must be an environment variable name (A-Z0-9_)")
 	}
 	if g.Proxy != "" && !strings.HasPrefix(g.Proxy, "http://") {
 		return fmt.Errorf("config: gitlab.proxy must be an http:// URL, got %q", g.Proxy)
@@ -284,6 +293,9 @@ func validateProject(p *Project, d *Defaults) error {
 	// Approvals may only increase.
 	if p.RequiredApprovals < 0 {
 		return fmt.Errorf("requiredApprovals must be >= 0")
+	}
+	if effective := max(p.RequiredApprovals, d.RequiredApprovals); effective > 1 {
+		return fmt.Errorf("requiredApprovals %d exceeds the supported maximum of 1: the approval channel cannot yet authenticate distinct approvers", effective)
 	}
 
 	if p.Templates.MRTemplate != "" && (!templateRe.MatchString(p.Templates.MRTemplate) || strings.Contains(p.Templates.MRTemplate, "..")) {
@@ -457,7 +469,11 @@ func (s Summary) Render() string {
 	fmt.Fprintf(&b, "schema:           %d\n", s.SchemaVersion)
 	fmt.Fprintf(&b, "policy revision:  %s\n", s.Revision)
 	fmt.Fprintf(&b, "gitlab origin:    %s\n", s.GitlabOrigin)
-	fmt.Fprintf(&b, "token:            env %s (set: %v)\n", s.TokenEnv, s.TokenEnvSet)
+	if s.TokenEnv == "" {
+		fmt.Fprintln(&b, "token:            no server credential configured")
+	} else {
+		fmt.Fprintf(&b, "token:            env %s (set: %v)\n", s.TokenEnv, s.TokenEnvSet)
+	}
 	fmt.Fprintf(&b, "approval floor:   %d\n", s.ApprovalFloor)
 	if s.Workflow.ReviewPrompt != "" {
 		fmt.Fprintf(&b, "review workflow:  %s\n", s.Workflow.ReviewPrompt)

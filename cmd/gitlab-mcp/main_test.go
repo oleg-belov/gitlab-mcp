@@ -51,14 +51,14 @@ func TestVersionFallback(t *testing.T) {
 func TestRunRejectsInvalidConfig(t *testing.T) {
 	// run() loads the organization policy at startup; a malformed file must
 	// fail before any MCP traffic starts.
-	if err := run(context.Background(), t.TempDir()+"/missing.yaml", ""); err == nil {
+	if err := run(context.Background(), t.TempDir()+"/missing.yaml", "", false, ""); err == nil {
 		t.Fatal("expected error for missing config file")
 	}
 	bad := t.TempDir() + "/bad.yaml"
 	if err := os.WriteFile(bad, []byte("schemaVersion: 7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(context.Background(), bad, ""); err == nil {
+	if err := run(context.Background(), bad, "", false, ""); err == nil {
 		t.Fatal("expected error for unsupported schema version")
 	}
 }

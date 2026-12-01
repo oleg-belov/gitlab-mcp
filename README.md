@@ -1,35 +1,57 @@
 # gitlab-mcp
 
-A Go [Model Context Protocol](https://modelcontextprotocol.io) server for
-**self-managed GitLab**, built for a simplified, version-oriented Gitflow:
-review reads first, then a policy-gated contributor workflow (fetch → rebase →
-publish, merge requests and discussions) in which **every write requires a
-human-confirmed approval** bound to the exact change.
+A Go [Model Context Protocol](https://modelcontextprotocol.io) server for teams
+that want agents to review changes on **self-managed GitLab** within
+organization-defined rules. It starts with read-only review. The contributor
+workflow requires a human to approve the exact change before the server writes
+to GitLab.
 
-Organizations deploy the same binary standalone (read-only) or as a Docker image
-(write-capable under a network-restricted, qualified launch profile), supplying
-their own project rules and workflow templates through one schema-versioned
-configuration file.
+## When to use gitlab-mcp
+
+Use GitLab's built-in `/api/v4/mcp` for general GitLab access, including creating,
+editing, and reviewing merge requests (MRs). GitLab made it generally available
+in 19.5 across Free, Premium, and Ultimate, including Self-Managed.
+[GitLab MCP tools](https://docs.gitlab.com/user/model_context_protocol/mcp_server_tools/) ·
+[GitLab 19.5 release notes](https://docs.gitlab.com/releases/19/gitlab-19-5-released/)
+
+Choose `gitlab-mcp` when your team needs the MCP server to enforce these controls.
+
+- **Organization policy for reviews.** The server enforces which projects,
+  target branches, and operations agents may use. One configuration file also
+  lets operators select repository MR templates and review instructions.
+  [Organization policy reference](docs/config/reference.md)
+- **Dedicated GitLab credentials.** The server calls GitLab's REST API, which
+  accepts project and group access tokens. The built-in MCP endpoint accepts
+  OAuth access tokens with the `mcp` scope or fine-grained personal access tokens
+  with MCP Execute permission. `gitlab-mcp` checks available token scope evidence
+  and project role, and blocks writes if token introspection is unavailable.
+  [REST API authentication](https://docs.gitlab.com/api/rest/authentication/#personal-project-and-group-access-tokens) ·
+  [Built-in MCP authentication](https://docs.gitlab.com/user/model_context_protocol/mcp_server/#authentication)
+- **Human approval for a specific write.** The server stages an MR, discussion,
+  or branch change for a human to approve, then checks that the approved change,
+  policy, and relevant GitLab state still match before executing it.
+  [Approval design](docs/backlog/README.md#glm-10--enforce-human-approval-for-remote-writes)
+- **Rebase and publish under the same policy.** The server fetches an already
+  pushed branch into an isolated workspace, rebases it onto the configured
+  integration or release branch, and publishes with `--force-with-lease` after
+  approval. The policy selects the same target for the comparison, MR, and rebase.
+  [Git workflow](docs/backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase)
+
+If you use both servers, route writes that require these controls through
+`gitlab-mcp`. Give the built-in MCP connection read-only access to any project
+where writes must follow this approval workflow.
 
 ## Status
 
-Work in progress. The [backlog](docs/backlog/README.md) is the work-selection
-index; the first milestone (M0, public project foundation) is landing now, the
-first product milestone (M1, read-only review) follows. Architecture records:
-[docs/arc42](docs/arc42/README.md) · [ADRs](docs/arc42/adr/0001-first-supported-profile.md).
+Work in progress. Standalone stdio is the read-only review profile. The staged
+write and rebase paths have local test evidence. Deployment with writes enabled
+awaits qualification of the human approval channel and network-restricted Docker
+profile. [Delivery gates](docs/backlog/README.md#delivery-gates) ·
+[First supported profile](docs/arc42/adr/0001-first-supported-profile.md)
 
-## What it will do
-
-| Area | Tools | Status |
-| --- | --- | --- |
-| Review reads | branches, compare, MR details/versions, discussions, templates | M1 (GLM-08) |
-| Policy | organization config: projects, targets, operations, approvals, templates | M1 (GLM-15) |
-| Writes | MR create/edit, comments, replies, resolution — approval-gated | M2 (GLM-10/11) |
-| Git workflow | bounded fetch, rebase, lease-guarded publish to already-pushed branches | M2 (GLM-12) |
-
-Writes are **disabled everywhere until the approval channel is qualified**
-([ADR-0001](docs/arc42/adr/0001-first-supported-profile.md)); the standalone
-binary stays read-only permanently in the first release.
+`serve-http` provides shared read-only access behind an authenticated organization
+gateway. Without a server token, each request uses the GitLab credential supplied
+for that user by the gateway. See the [shared HTTPS runbook](docs/runbooks/shared-http.md).
 
 ## Quickstart
 

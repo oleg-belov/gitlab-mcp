@@ -65,6 +65,14 @@ type Client struct {
 	perPage  int
 }
 
+// WithToken binds a separate credential to the same immutable HTTP settings.
+// Each request constructs its own headers and the HTTP client has no cookie jar.
+func (c *Client) WithToken(token string) *Client {
+	bound := *c
+	bound.token = token
+	return &bound
+}
+
 // New validates the options and constructs the client.
 func New(opts Options) (*Client, error) {
 	if !strings.HasPrefix(opts.Origin, "https://") {
@@ -179,13 +187,13 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// err.Text does not include headers, but strip anything unexpected.
-		msg := sanitize(err.Error())
+		msg := c.sanitize(err.Error())
 		return nil, fmt.Errorf("gitlab client: %s %s: %s", method, path, msg)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp, apiError(method, path, resp)
+		return resp, c.apiError(method, path, resp)
 	}
 	if out != nil {
 		dec := json.NewDecoder(io.LimitReader(resp.Body, MaxResponseBytes))
@@ -209,11 +217,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, o
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("gitlab client: %s %s: %s", method, path, sanitize(err.Error()))
+		return nil, fmt.Errorf("gitlab client: %s %s: %s", method, path, c.sanitize(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp, apiError(method, path, resp)
+		return resp, c.apiError(method, path, resp)
 	}
 	if out != nil {
 		dec := json.NewDecoder(io.LimitReader(resp.Body, MaxResponseBytes))
@@ -284,13 +292,13 @@ func mergeBatch(out any, batch json.RawMessage) error {
 
 // apiError builds an APIError from a non-2xx response, reading GitLab's
 // message field when present. Body reading is bounded.
-func apiError(method, path string, resp *http.Response) error {
+func (c *Client) apiError(method, path string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	msg := strings.TrimSpace(decodeMessage(body))
+	msg := strings.TrimSpace(c.sanitize(decodeMessage(body)))
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
 	}
-	return &APIError{Status: resp.StatusCode, Method: method, Path: path, Message: msg}
+	return &APIError{Status: resp.StatusCode, Method: method, Path: path, Message: truncate(msg, 256)}
 }
 
 func decodeMessage(body []byte) string {
@@ -302,9 +310,9 @@ func decodeMessage(body []byte) string {
 		return ""
 	}
 	if m.Message != "" {
-		return truncate(m.Message, 256)
+		return m.Message
 	}
-	return truncate(m.Error, 256)
+	return m.Error
 }
 
 func truncate(s string, n int) string {
@@ -314,9 +322,12 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// sanitize strips control characters from transport error text before it
-// reaches logs or tool output.
-func sanitize(s string) string {
+// sanitize redacts the credential and strips control characters before error
+// text reaches logs or tool output.
+func (c *Client) sanitize(s string) string {
+	if c.token != "" {
+		s = strings.ReplaceAll(s, c.token, "[redacted]")
+	}
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 {
 			return -1

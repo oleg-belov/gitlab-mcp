@@ -27,7 +27,6 @@ projects:
       default: release/18.6
       permitted: [release/18.6]
       releaseTarget: release/18.6
-    requiredApprovals: 2
     templates:
       mrTemplate: templates/security-review.md
       mrTemplateRef: main

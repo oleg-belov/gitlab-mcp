@@ -1,14 +1,7 @@
 // Command gitlab-mcp is a policy-gated MCP server for self-managed GitLab.
 //
-// It speaks MCP over stdio only: stdout is reserved for protocol traffic and
-// all diagnostics go to stderr.
-//
-// Subcommands:
-//
-//	serve     run the MCP server over stdio (default)
-//	validate  load and validate an organization policy file without GitLab
-//	          access, printing the redacted effective policy summary
-//	approve   operator-only confirmation of a staged write (outside the agent)
+// The default transport is stdio. The shared HTTPS backend serves read tools
+// behind an authenticated organization gateway. Diagnostics go to stderr.
 package main
 
 import (
@@ -21,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"os/user"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -29,6 +23,7 @@ import (
 	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -49,6 +44,14 @@ func main() {
 		case "approve":
 			runApprove(os.Args[2:])
 			return
+		case "serve-http":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if err := runHTTP(ctx, os.Args[2:]); err != nil {
+				slog.Error("gitlab-mcp HTTPS server exited with error", "err", err)
+				os.Exit(1)
+			}
+			return
 		case "serve":
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 		case "-h", "--help", "help":
@@ -66,7 +69,9 @@ func main() {
 	}
 
 	configPath := flag.String("config", "", "path to the organization policy file")
-	approvalStore := flag.String("approval-store", "", "directory for the operator approval ledger; enables write tools (qualified Docker launch profile only)")
+	approvalStore := flag.String("approval-store", "", "directory for the operator approval ledger; write tools additionally require --enable-writes")
+	enableWrites := flag.Bool("enable-writes", false, "register staged write tools; asserts the qualified launch profile (GLM-09) — see docs/runbooks/egress.md")
+	workspaceDir := flag.String("workspace-dir", "", "managed git workspace directory for rebase publication; requires --enable-writes")
 	showVersion := flag.Bool("version", false, "print the version to stdout and exit")
 	flag.Parse()
 
@@ -78,13 +83,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, *configPath, *approvalStore); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *configPath, *approvalStore, *enableWrites, *workspaceDir); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("gitlab-mcp exited with error", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, configPath, approvalStore string) error {
+func run(ctx context.Context, configPath, approvalStore string, enableWrites bool, workspaceDir string) error {
+	if err := validateLaunchFlags(configPath, approvalStore, enableWrites, workspaceDir); err != nil {
+		return err
+	}
+
 	server := newServer(version())
 
 	if configPath != "" {
@@ -97,14 +106,10 @@ func run(ctx context.Context, configPath, approvalStore string) error {
 		slog.Info("review-read tools and workflow prompts registered",
 			"projects", len(deps.Effective.Projects), "revision", deps.Effective.Revision)
 
-		if approvalStore != "" {
-			ledger, err := approval.Open(approvalStore)
-			if err != nil {
+		if enableWrites {
+			if err := enableWriteTools(server, &deps, approvalStore, workspaceDir); err != nil {
 				return err
 			}
-			deps.Ledger = ledger
-			tools.RegisterWrites(server, deps)
-			slog.Info("write tools registered (operator-approved writes)", "store", approvalStore)
 		} else {
 			slog.Info("no approval store configured; server stays read-only")
 		}
@@ -117,48 +122,110 @@ func run(ctx context.Context, configPath, approvalStore string) error {
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
-// buildDeps resolves policy, secrets and the GitLab boundary once at startup.
-// Secrets come from the environment only; missing secrets fail closed.
+// validateLaunchFlags enforces the fail-closed write gate: staged writes need
+// the organization policy, the operator approval ledger, and the explicit
+// qualified-profile attestation (--enable-writes) together.
+func validateLaunchFlags(configPath, approvalStore string, enableWrites bool, workspaceDir string) error {
+	if configPath == "" {
+		if approvalStore != "" || enableWrites || workspaceDir != "" {
+			return errors.New("--approval-store, --enable-writes and --workspace-dir require --config")
+		}
+		return nil
+	}
+	if enableWrites && approvalStore == "" {
+		return errors.New("--enable-writes requires --approval-store: staged writes need the operator approval ledger")
+	}
+	if approvalStore != "" && !enableWrites {
+		return errors.New("--approval-store alone does not enable writes: pass --enable-writes to attest the qualified launch profile (GLM-09; see docs/runbooks/egress.md)")
+	}
+	if workspaceDir != "" && !enableWrites {
+		return errors.New("--workspace-dir requires --enable-writes")
+	}
+	return nil
+}
+
+// enableWriteTools attaches the operator approval ledger and, when a
+// workspace directory is configured, the managed git workspace, then
+// registers the staged write tools. The caller has already validated the
+// double opt-in gate.
+func enableWriteTools(server *mcp.Server, deps *tools.Deps, approvalStore, workspaceDir string) error {
+	ledger, err := approval.Open(approvalStore)
+	if err != nil {
+		return err
+	}
+	deps.Ledger = ledger
+	if workspaceDir != "" {
+		ws, err := gitwork.NewWorkspace(workspaceDir, gitwork.Remote{
+			URL:      deps.Effective.File.Gitlab.Origin,
+			TokenEnv: deps.Effective.File.Gitlab.TokenEnv,
+		})
+		if err != nil {
+			return err
+		}
+		deps.Git = ws
+		slog.Info("managed git workspace attached", "dir", workspaceDir)
+	} else {
+		slog.Info("no git workspace configured: rebase publication stays unavailable (pass --workspace-dir)")
+	}
+	tools.RegisterWrites(server, *deps)
+	slog.Info("write tools registered: operator attests the qualified launch profile (GLM-09); see docs/runbooks/egress.md",
+		"store", approvalStore, "revision", deps.Effective.Revision)
+	return nil
+}
+
+// buildDeps resolves policy, credentials and the GitLab boundary for stdio.
 func buildDeps(configPath string) (tools.Deps, error) {
 	eff, err := config.Load(configPath)
 	if err != nil {
 		return tools.Deps{}, err
 	}
-	token := os.Getenv(eff.File.Gitlab.TokenEnv)
+	tokenEnv := eff.File.Gitlab.TokenEnv
+	if tokenEnv == "" {
+		return tools.Deps{}, errors.New("stdio requires gitlab.tokenEnv to name the GitLab credential environment variable")
+	}
+	token := os.Getenv(tokenEnv)
 	if token == "" {
 		return tools.Deps{}, fmt.Errorf(
-			"secret: environment variable %s is not set (reads require a dedicated GitLab token)",
-			eff.File.Gitlab.TokenEnv)
+			"secret: environment variable %s is not set (stdio requires a GitLab token)", tokenEnv)
 	}
+	client, err := newGitLabClient(eff, token)
+	if err != nil {
+		return tools.Deps{}, err
+	}
+	return newToolDeps(eff, client), nil
+}
+
+func newGitLabClient(eff *config.Effective, token string) (*gitlab.Client, error) {
 	var caCert []byte
 	if path := eff.File.Gitlab.CACertificate; path != "" {
+		var err error
 		if caCert, err = os.ReadFile(path); err != nil { //nolint:gosec // operator-configured path
-			return tools.Deps{}, fmt.Errorf("ca certificate: %w", err)
+			return nil, fmt.Errorf("ca certificate: %w", err)
 		}
 	}
 	var proxy func(*http.Request) (*url.URL, error)
 	if proxyURL := eff.File.Gitlab.Proxy; proxyURL != "" {
 		u, err := url.Parse(proxyURL)
 		if err != nil {
-			return tools.Deps{}, fmt.Errorf("gitlab.proxy: %w", err)
+			return nil, errors.New("gitlab.proxy must be a valid proxy URL")
 		}
 		proxy = http.ProxyURL(u)
 	}
-	client, err := gitlab.New(gitlab.Options{
+	return gitlab.New(gitlab.Options{
 		Origin:     eff.File.Gitlab.Origin,
 		PathPrefix: eff.File.Gitlab.PathPrefix,
 		CACert:     caCert,
 		Token:      token,
 		Proxy:      proxy,
 	})
-	if err != nil {
-		return tools.Deps{}, err
-	}
+}
+
+func newToolDeps(eff *config.Effective, client *gitlab.Client) tools.Deps {
 	return tools.Deps{
 		Effective: eff,
 		GitLab:    client,
 		Gate:      capabilities.NewGate(eff, client),
-	}, nil
+	}
 }
 
 // runValidate implements the preflight command: full policy validation and a
@@ -202,7 +269,12 @@ func runApprove(args []string) {
 		slog.Error("approval store unavailable", "err", err)
 		os.Exit(1)
 	}
-	if err := store.Approve(*id, *operator, *policyRev); err != nil {
+	osIdentity, err := operatorOSIdentity()
+	if err != nil {
+		slog.Error("operator OS identity unavailable", "err", err)
+		os.Exit(1)
+	}
+	if err := store.Approve(*id, *operator, osIdentity, *policyRev); err != nil {
 		slog.Error("approval refused", "err", err)
 		os.Exit(1)
 	}
@@ -211,8 +283,20 @@ func runApprove(args []string) {
 		slog.Error("request vanished", "id", *id)
 		os.Exit(1)
 	}
-	fmt.Printf("approved %s: operation=%s project=%s expires=%s\n",
-		b.RequestID, b.Operation, b.Project, b.ExpiresAt.Format(time.RFC3339))
+	fmt.Printf("approved %s: operation=%s project=%s approved-by=%s (%s) expires=%s\n",
+		b.RequestID, b.Operation, b.Project, b.ApprovedBy, b.ApprovedByOS, b.ExpiresAt.Format(time.RFC3339))
+}
+
+// operatorOSIdentity reports the shell identity of the approving operator
+// for the audit trail. The CLI runs on the operator's shell, outside the
+// agent's execution context; the identity is recorded alongside the
+// operator-supplied name.
+func operatorOSIdentity() (string, error) {
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s (uid=%s)", u.Username, u.Uid), nil
 }
 
 func newServer(v string) *mcp.Server {
@@ -222,6 +306,11 @@ func newServer(v string) *mcp.Server {
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
   gitlab-mcp serve --config <org-policy.yaml>     MCP server over stdio (default)
+                                                  add --approval-store <dir> --enable-writes
+                                                  [--workspace-dir <dir>] for operator-approved
+                                                  writes; --enable-writes attests the qualified
+                                                  launch profile (GLM-09; docs/runbooks/egress.md)
+  gitlab-mcp serve-http --help                    shared read-only HTTPS MCP backend
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
   gitlab-mcp approve --store <dir> --id <req> --operator <name> --policy-revision <rev>
                                                   operator-only write approval (outside the agent)

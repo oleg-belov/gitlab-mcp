@@ -9,16 +9,19 @@ policy. Start here; every canonical record is reachable from this map.
 | I want to … | Go to |
 | --- | --- |
 | Pick up or check open work | [Backlog — the work-selection index](../docs/backlog/README.md) |
-| Understand the architecture | [arc42 documentation](arc42/README.md) |
-| See the system boundary | [C4 context view](arc42/diagrams/c4-context.mmd) |
-| See the internal building blocks | [C4 container view](arc42/diagrams/c4-container.mmd) |
-| Follow the approval + rebase flow | [Runtime sequence](arc42/diagrams/sequence-approval-rebase.mmd) |
-| Understand the launch paths | [Deployment view](arc42/diagrams/deployment-view.mmd) |
-| Read (or add) architecture decisions | [ADR index (arc42 §9)](arc42/README.md#9-architecture-decisions) |
+| Understand the architecture | [arc42 architecture record](arc42/README.md) |
+| See the system and trust boundaries | [Context and scope](arc42/README.md#3-context-and-scope) |
+| Find the code behind a capability | [Building block view and component map](arc42/README.md#5-building-block-view) |
+| Follow a review, approval or rebase | [Runtime view](arc42/README.md#6-runtime-view) |
+| Understand launch paths and qualification | [Deployment view](arc42/README.md#7-deployment-view) |
+| Find quality scenarios and open architecture gaps | [Quality requirements](arc42/README.md#10-quality-requirements) and [risks and technical debt](arc42/README.md#11-risks-and-technical-debt) |
+| Read (or add) architecture decisions | [ADR index](arc42/adr/README.md) |
 | Build, check and validate locally | [Local validation runbook](runbooks/local-validation.md) |
 | Configure organization policy | [Configuration reference](config/reference.md) + [examples](../examples/config/) |
 | Deploy binary or container | [Packaging and deployment](packaging.md) |
+| Share the read-only MCP backend across users | [Organization gateway runbook](runbooks/shared-http.md) |
 | Follow the coding rules | [Coding standards](coding-standards.md) |
+| Use the Go development or review skills | [Project skills](../AGENTS.md#project-skills) |
 | Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Report a vulnerability | [SECURITY.md](../SECURITY.md) |
 
@@ -38,7 +41,8 @@ policy. Start here; every canonical record is reachable from this map.
 
 ## Status vocabulary
 
-Architecture statements carry one of two markers: **Proposed** (designed, not yet
-qualified against a real client/GitLab/Docker deployment) and **Verified** (qualified,
-with environment and outcome recorded in the owning task or runbook). ADR-0001
-introduces the convention; qualification evidence lands via GLM-09, GLM-10 and GLM-14.
+The architecture record describes current source and distinguishes planned profiles
+and local evidence from deployment qualification. **Proposed** identifies a target
+profile awaiting qualification. **Verified** applies to the environment and outcome
+recorded in the owning task or runbook. The [delivery gates](backlog/README.md#delivery-gates)
+point to the release criteria and evidence.

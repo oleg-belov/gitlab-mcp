@@ -1,0 +1,30 @@
+---
+title: gitlab-mcp · Shared review request · Current HTTPS backend
+config:
+    sequence:
+        mirrorActors: false
+---
+sequenceDiagram
+    participant H as MCP host
+    participant G as Organization<br/>gateway
+    participant S as HTTPS backend
+    participant L as GitLab REST API
+
+    H->>G: Send MCP read request with MCP credential
+    G->>G: Authenticate caller, authorize route<br/>and replace delegation header
+    G->>S: Forward MCP request over mTLS
+    alt No configured server token and no valid delegation header
+        S-->>G: HTTP 403
+    else GitLab credential selected
+        S->>S: Bind client and capability gate to this request
+        S->>S: Check project and operation against policy
+        S->>L: Check identity and project access<br/>with selected token
+        alt GitLab authorization and policy allow the read
+            S->>L: Read review data
+            L-->>S: Review data
+            S-->>G: Bounded MCP result
+        else Read denied
+            S-->>G: MCP tool error
+        end
+    end
+    G-->>H: Return backend response

@@ -1,30 +1,42 @@
+---
+title: gitlab-mcp · Rebase and publish · Component flow
+config:
+    sequence:
+        actorMargin: 28
+        width: 118
+        mirrorActors: false
+---
 sequenceDiagram
-    autonumber
-    participant A as MCP client + agent
-    participant S as gitlab-mcp
-    participant O as Operator (human channel)
+    participant A as MCP host
+    participant S as MCP server
+    participant W as Git worker
+    participant O as Approval CLI
+    participant D as Approval ledger
     participant G as GitLab
 
-    A->>S: rebase.preview(project, source, target?)
-    S->>G: read source head + resolved target head
-    S->>S: bind preview: operation, payload digest,<br/>policy revision, source/target heads, expiry
-    S-->>A: preview + approval request id (nothing executed)
-
-    Note over A,O: the agent context has no route to step 5 (ADR-0001)
-
-    O->>S: approve(request id) — operator-only channel
-    S->>S: verify binding: policy unchanged · heads unchanged ·<br/>not expired · not replayed · single execution
-    alt verification fails (expired / replayed / stale state)
-        S-->>A: denied, zero writes; staged entry discarded
-    else verification passes
-        S->>G: fetch source + target into managed workspace
-        S->>S: rebase source onto target (conflicts → abort, surface to operator)
-        S->>G: push rebased branch, lease = approved source head
-        alt lease lost (competing update) or push denied (protected ref)
-            S-->>A: failed safely, GitLab unchanged; new preview required
-        else push accepted
-            S-->>A: outcome + sanitized result; approval recorded single-use
+    Note over S,W: Requires an injected workspace
+    A->>S: Stage rebase
+    S->>S: Check policy and resolve target
+    S->>W: Prepare preview
+    W->>G: Fetch source and target
+    W->>W: Rebase in the managed workspace
+    alt Source missing or conflict
+        S-->>A: Staging failed
+    else Preview ready
+        S->>D: Store input heads and preview digest
+        S-->>A: Preview and request ID
+        O->>D: Record confirmation
+        A->>S: Execute approved preview
+        S->>S: Recheck capabilities
+        S->>W: Re-fetch to verify input heads
+        W->>G: Fetch source and target
+        S->>D: Check binding and consume approval
+        alt Binding refused
+            S-->>A: Denial before push
+        else Approval consumed
+            S->>W: Rebase again and publish
+            W->>G: Push with source-head lease
+            G-->>W: Push response
+            S-->>A: Report published head or failure
         end
     end
-
-    Note over S,G: lost response after push → runbook reconciliation (GLM-14)

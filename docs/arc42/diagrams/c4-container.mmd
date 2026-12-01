@@ -1,27 +1,21 @@
-flowchart TB
-    title["C4 container view · gitlab-mcp process · Proposed"]
+---
+title: gitlab-mcp · C4 container view · Current process and storage boundaries
+---
+flowchart LR
+    host["MCP host [External system]"]
+    gateway["Organization gateway [External system]"]
+    operator["Operator [Person]"]
+    gitlab["Self-managed GitLab [External system]"]
 
-    subgraph proc["gitlab-mcp process (Go binary / container, stdio only)"]
-        endpoint["MCP endpoint<br/>[modelcontextprotocol/go-sdk]<br/>tools · resources · prompts"]
-        policy["Policy engine<br/>loads + validates org config,<br/>resolves precedence, computes policy revision"]
-        caps["Capability gate<br/>dedicated identity, token scope,<br/>per-project effective capabilities (GLM-07)"]
-        api["GitLab REST client<br/>HTTPS boundary: fixed origin,<br/>internal CA, no redirects, timeouts (GLM-06)"]
-        approval["Approval ledger<br/>stages previews, binds confirmations,<br/>enforces expiry + single-use (GLM-10)"]
-        git["Git worker<br/>bounded fetch / rebase / lease-push<br/>in the managed workspace (GLM-12)"]
-        ws["Managed workspace<br/>the only writable directory"]
+    subgraph system["gitlab-mcp [Software system boundary]"]
+        service["MCP server [Application: Go]<br/>Runs in stdio or HTTPS mode"]
+        cli["Approval CLI [Application: Go]<br/>Records operator confirmation"]
+        ledger[("Approval ledger [Data store: local JSON]<br/>Staged bindings and consumption status")]
     end
 
-    gitlab["Self-managed GitLab<br/>[REST API · Git over HTTPS]"]
-
-    endpoint -- "resolve policy once at startup" --> policy
-    policy -- "effective policy + revision" --> caps
-    endpoint -- "every tool call is re-checked" --> caps
-    caps -- "authorized read calls" --> api
-    endpoint -- "write tools route through" --> approval
-    approval -- "verified write executes" --> caps
-    api -- "origin-pinned HTTPS, no redirects" --> gitlab
-    git -- "fetch + lease push, fixed arg shapes" --> gitlab
-    approval -- "binds preview to exact commits" --> git
-    git --- ws
-
-    style ws fill:#f6f8fa,stroke:#0969da,stroke-dasharray: 6 4
+    host -->|"Local review and optionally staged writes [stdio]"| service
+    gateway -->|"Shared review [Streamable HTTP over mTLS]"| service
+    operator -->|"Confirms a staged request [operator shell]"| cli
+    service -->|"Stages and consumes bindings [filesystem, stdio with ledger]"| ledger
+    cli -->|"Reads binding and records confirmation [filesystem]"| ledger
+    service -->|"Calls allowed endpoints [HTTPS REST]"| gitlab

@@ -1,8 +1,10 @@
 # Organization policy reference
 
 The organization policy is one schema-versioned YAML file, owned by the
-operator and loaded once at startup (GLM-15). Secrets never live in it: the
-GitLab token is read from the environment variable named by `gitlab.tokenEnv`.
+operator and loaded once at startup (GLM-15). Manage secrets separately from
+policy. Stdio reads its launch token from `gitlab.tokenEnv`. The shared HTTPS
+backend can use a configured server token or the request's GitLab credential
+from the [organization gateway](../runbooks/shared-http.md).
 
 ## File layout
 
@@ -12,17 +14,17 @@ GitLab token is read from the environment variable named by `gitlab.tokenEnv`.
 | `gitlab.origin` | HTTPS origin of the self-managed GitLab, no query/fragment |
 | `gitlab.pathPrefix` | Optional deployment path prefix (starts with `/`, no trailing `/`) |
 | `gitlab.caCertificate` | Optional PEM bundle path for the internal CA |
-| `gitlab.tokenEnv` | Name of the environment variable carrying the token (`A-Z0-9_`) |
+| `gitlab.tokenEnv` | Environment variable name (`A-Z0-9_`). Required at stdio startup. In shared HTTPS mode, an omitted name or empty variable selects the gateway-provided user credential per request. |
 | `defaults.integrationBranch` | Default work target, `main` when unset |
 | `defaults.permittedOperations` | Organization baseline; one of `read`, `comment`, `write_branch`, `create_mr` |
-| `defaults.requiredApprovals` | Minimum human approvals for writes (approval floor) |
+| `defaults.requiredApprovals` | Minimum human approvals for writes (approval floor). Must be `1` or unset: the approval channel cannot yet authenticate distinct approvers, so higher counts are rejected at validation (GLM-10). |
 | `workflow.reviewPrompt` | Optional organization review-workflow document reference (GLM-13) |
 | `projects[].id` | GitLab project path (`group/project`) — the allowlist |
 | `projects[].targets.default` | Project work target (defaults to the integration branch) |
 | `projects[].targets.permitted` | Branches a request may target; `default` must be a member |
 | `projects[].targets.releaseTarget` | Active release branch for fix-classified work |
 | `projects[].permittedOperations` | Narrows the baseline; may never expand it |
-| `projects[].requiredApprovals` | May only increase the floor |
+| `projects[].requiredApprovals` | May only increase the floor; must be `1` or unset (see the floor above) |
 | `projects[].templates.mrTemplate` / `mrTemplateRef` | Repository-relative MR template path and ref |
 
 See [examples/config/organization.yaml](../../examples/config/organization.yaml)
@@ -87,7 +89,5 @@ approvals — either by restart or by revision mismatch at execution time.
 
 ## Known gaps
 
-- `validate` reports whether the token environment variable is set, but the
-  server does not yet bind it into the GitLab client (lands with GLM-06/07).
 - Organization workflow prompt documents are loaded at prompt time from the
   project repository (GLM-13); there is no caching yet.

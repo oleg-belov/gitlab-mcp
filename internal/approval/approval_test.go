@@ -2,7 +2,9 @@ package approval
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -11,9 +13,10 @@ import (
 )
 
 const (
-	rev  = "policy-abc123"
-	sess = "sess-1"
-	proj = "platform/sandbox"
+	rev    = "policy-abc123"
+	sess   = "sess-1"
+	proj   = "platform/sandbox"
+	osUser = "tester (uid=501)"
 )
 
 func payload(v string) map[string]string { return map[string]string{"title": v} }
@@ -45,7 +48,7 @@ func TestApprovedWriteExecutesExactlyOnce(t *testing.T) {
 		t.Fatalf("consume before approve must fail: %v", err)
 	}
 
-	if err := s.Approve(p.RequestID, "operator-a", rev); err != nil {
+	if err := s.Approve(p.RequestID, "operator-a", osUser, rev); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if err := s.Consume(p.RequestID, sess, proj, OpCreateMR, payload("Add feature"), rev, "base:aaa head:bbb"); err != nil {
@@ -63,7 +66,7 @@ func TestApprovedWriteExecutesExactlyOnce(t *testing.T) {
 func TestDenialPaths(t *testing.T) {
 	s := newStore(t)
 	p := stage(t, s, "base:aaa head:bbb", "Add feature")
-	if err := s.Approve(p.RequestID, "operator-a", rev); err != nil {
+	if err := s.Approve(p.RequestID, "operator-a", osUser, rev); err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,7 +111,7 @@ func TestDenialPaths(t *testing.T) {
 func TestApprovalPolicyChangeInvalidates(t *testing.T) {
 	s := newStore(t)
 	p := stage(t, s, "state", "x")
-	if err := s.Approve(p.RequestID, "op", "policy-old"); !errors.Is(err, ErrPolicyChanged) {
+	if err := s.Approve(p.RequestID, "op", osUser, "policy-old"); !errors.Is(err, ErrPolicyChanged) {
 		t.Fatalf("approve under old revision must fail: %v", err)
 	}
 	if err := s.Consume(p.RequestID, sess, proj, OpCreateMR, payload("x"), rev, "state"); err == nil {
@@ -126,7 +129,7 @@ func TestExpiry(t *testing.T) {
 
 	s.now = func() time.Time { return base.Add(DefaultTTL + time.Minute) }
 
-	if err := s.Approve(p.RequestID, "op", rev); !errors.Is(err, ErrExpired) {
+	if err := s.Approve(p.RequestID, "op", osUser, rev); !errors.Is(err, ErrExpired) {
 		t.Fatalf("late approval must fail: %v", err)
 	}
 	// A request approved in time still cannot be consumed late.
@@ -136,7 +139,7 @@ func TestExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Approve(p2.RequestID, "op", rev); err != nil {
+	if err := s2.Approve(p2.RequestID, "op", osUser, rev); err != nil {
 		t.Fatal(err)
 	}
 	s2.now = func() time.Time { return base.Add(DefaultTTL + time.Minute) }
@@ -150,7 +153,7 @@ func TestExpiry(t *testing.T) {
 func TestConcurrentConfirmationRace(t *testing.T) {
 	s := newStore(t)
 	p := stage(t, s, "state", "x")
-	if err := s.Approve(p.RequestID, "op", rev); err != nil {
+	if err := s.Approve(p.RequestID, "op", osUser, rev); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,6 +174,130 @@ func TestConcurrentConfirmationRace(t *testing.T) {
 	}
 }
 
+// TestSeparateHandlesShareState: the server's handle observes an approval
+// recorded through a handle opened separately — the operator CLI topology.
+func TestSeparateHandlesShareState(t *testing.T) {
+	dir := t.TempDir()
+	server, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stage(t, server, "state", "x")
+
+	cli, err := Open(dir) // fresh handle, like the approve CLI process
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Approve(p.RequestID, "operator-a", osUser, rev); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	b, ok := server.Get(p.RequestID)
+	if !ok || b.ApprovedBy != "operator-a" || b.ApprovedByOS != osUser {
+		t.Fatalf("server handle must observe the CLI approval: %+v ok=%v", b, ok)
+	}
+	if err := server.Consume(p.RequestID, sess, proj, OpCreateMR, payload("x"), rev, "state"); err != nil {
+		t.Fatalf("consume after separate-handle approval: %v", err)
+	}
+}
+
+// TestCrossProcessApproval: the operator approve CLI runs as a separate
+// process; the running server must observe its confirmation, and consumption
+// before the operator approves stays refused.
+func TestCrossProcessApproval(t *testing.T) {
+	if os.Getenv("GITLAB_MCP_TEST_APPROVAL_HELPER") != "" {
+		runApprovalHelper() // never returns
+		return
+	}
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stage(t, s, "state", "x")
+
+	// Before the operator acts: refused, binding unexecuted.
+	if err := s.Consume(p.RequestID, sess, proj, OpCreateMR, payload("x"), rev, "state"); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("consume before the operator approves must fail: %v", err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrossProcessApproval$") //nolint:gosec // re-executes this test binary as the operator CLI process
+	cmd.Env = append(os.Environ(),
+		"GITLAB_MCP_TEST_APPROVAL_HELPER=1",
+		"GITLAB_MCP_TEST_STORE_DIR="+dir,
+		"GITLAB_MCP_TEST_REQUEST_ID="+p.RequestID,
+		"GITLAB_MCP_TEST_POLICY_REV="+rev,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("operator approve process: %v: %s", err, out)
+	}
+
+	if err := s.Consume(p.RequestID, sess, proj, OpCreateMR, payload("x"), rev, "state"); err != nil {
+		t.Fatalf("consume after a separate-process approval: %v", err)
+	}
+}
+
+// runApprovalHelper acts as the operator approve CLI inside a separate
+// process; it never returns.
+func runApprovalHelper() {
+	s, err := Open(os.Getenv("GITLAB_MCP_TEST_STORE_DIR"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "helper: open: %v\n", err)
+		os.Exit(1)
+	}
+	if err := s.Approve(os.Getenv("GITLAB_MCP_TEST_REQUEST_ID"), "operator-a", osUser, os.Getenv("GITLAB_MCP_TEST_POLICY_REV")); err != nil {
+		fmt.Fprintf(os.Stderr, "helper: approve: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// TestConcurrentStagesAcrossHandles: staging through two handles at once
+// persists every binding (no last-writer-wins loss across processes).
+func TestConcurrentStagesAcrossHandles(t *testing.T) {
+	dir := t.TempDir()
+	a, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const perHandle = 8
+	ids := make([]string, 0, 2*perHandle)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, s := range []*Store{a, b} {
+		for i := 0; i < perHandle; i++ {
+			wg.Add(1)
+			go func(s *Store) {
+				defer wg.Done()
+				p, err := s.Stage(sess, proj, OpCreateMR, payload("x"), rev, "state")
+				if err != nil {
+					t.Errorf("stage: %v", err)
+					return
+				}
+				mu.Lock()
+				ids = append(ids, p.RequestID)
+				mu.Unlock()
+			}(s)
+		}
+	}
+	wg.Wait()
+
+	fresh, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if _, ok := fresh.Get(id); !ok {
+			t.Fatalf("binding %s lost across concurrent staging", id)
+		}
+	}
+}
+
 // TestPersistsAcrossReopen: approvals survive a server restart within the
 // TTL (the operator CLI and the server share the store dir).
 func TestPersistsAcrossReopen(t *testing.T) {
@@ -180,7 +307,7 @@ func TestPersistsAcrossReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := stage(t, s, "state", "x")
-	if err := s.Approve(p.RequestID, "operator-a", rev); err != nil {
+	if err := s.Approve(p.RequestID, "operator-a", osUser, rev); err != nil {
 		t.Fatal(err)
 	}
 

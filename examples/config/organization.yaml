@@ -23,7 +23,6 @@ projects:
     targets:
       permitted: [main, release/18.5]
       releaseTarget: release/18.5
-    requiredApprovals: 2
     templates:
       mrTemplate: .gitlab/merge_request_templates/Default.md
       mrTemplateRef: main

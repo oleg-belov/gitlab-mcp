@@ -515,7 +515,23 @@ func capabilitiesHandler(ctx context.Context, deps Deps, in branchInput) (*capab
 	if err := deps.Gate.Authorize(ctx, in.Project, config.OpRead); err != nil {
 		return nil, err
 	}
-	return deps.Gate.Describe(ctx, in.Project)
+	report, err := deps.Gate.Describe(ctx, in.Project)
+	if err != nil {
+		return nil, err
+	}
+	for i := range report.Actions {
+		action := &report.Actions[i]
+		if action.Action != string(config.OpRead) && deps.Ledger == nil {
+			action.Allowed = false
+			action.Reason = "this launch profile serves read tools only"
+			continue
+		}
+		if action.Action == string(config.OpWriteBranch) && deps.Git == nil {
+			action.Allowed = false
+			action.Reason = "no managed git workspace in this launch profile; rebase publication is unavailable"
+		}
+	}
+	return report, nil
 }
 
 // ---- helpers ----

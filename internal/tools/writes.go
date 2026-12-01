@@ -142,6 +142,9 @@ type executeWriteInput struct {
 }
 
 // RegisterWrites adds the staged-write tools. Reads and writes share the Deps.
+// Rebase publication is registered only when a managed git workspace is
+// attached (Deps.Git): an advertised tool that cannot run would mislead the
+// operator and the client.
 func RegisterWrites(s *mcp.Server, deps Deps) {
 	registerSession[stageCreateMRInput](s, deps, "stage_create_mr",
 		"Stage a merge-request creation for operator approval. Returns the exact preview to show the operator; nothing is written until approved and executed.",
@@ -154,8 +157,10 @@ func RegisterWrites(s *mcp.Server, deps Deps) {
 		"Stage a reply to an MR discussion for operator approval. Resolution of the thread is a separate, explicitly chosen operation.", stageReply)
 	registerSession[stageResolveInput](s, deps, "stage_resolve_thread",
 		"Stage a thread resolution change (resolve or unresolve) for operator approval.", stageResolveThread)
-	registerSession[stageRebaseInput](s, deps, "stage_rebase_publish",
-		"Stage a rebase of an already-pushed source branch onto its policy-resolved target, for operator approval. The preview binds the exact source, target and rebased commits; publication happens only after approval and is lease-guarded against the approved source head.", stageRebasePublish)
+	if deps.Git != nil {
+		registerSession[stageRebaseInput](s, deps, "stage_rebase_publish",
+			"Stage a rebase of an already-pushed source branch onto its policy-resolved target, for operator approval. The preview binds the exact source, target and rebased commits; publication happens only after approval and is lease-guarded against the approved source head.", stageRebasePublish)
+	}
 	registerSession[executeWriteInput](s, deps, "execute_write",
 		"Execute an approved staged write exactly once. Re-presents the payload from the preview verbatim; any difference, expired or replayed request performs zero writes.", executeWrite)
 }
@@ -189,9 +194,16 @@ func stageCreateMR(ctx context.Context, deps Deps, sessionID string, in stageCre
 	if err != nil {
 		return nil, err
 	}
-	// Fresh state: the source branch must exist at staging time.
-	if _, err := deps.GitLab.Branch(ctx, in.Project, in.SourceBranch); err != nil {
+	// Fresh state: both branches must exist at staging time, and the preview
+	// binds their exact commit IDs — a moved branch requires a fresh preview,
+	// because GitLab creates the MR from whatever the branch points at.
+	source, err := deps.GitLab.Branch(ctx, in.Project, in.SourceBranch)
+	if err != nil {
 		return nil, userErr("source branch", in.Project, err)
+	}
+	targetBranch, err := deps.GitLab.Branch(ctx, in.Project, target)
+	if err != nil {
+		return nil, userErr("target branch", in.Project, err)
 	}
 	payload := createMRPayload{
 		SourceBranch:       in.SourceBranch,
@@ -200,7 +212,8 @@ func stageCreateMR(ctx context.Context, deps Deps, sessionID string, in stageCre
 		Description:        in.Description,
 		RemoveSourceBranch: in.RemoveSourceBranch,
 	}
-	state := fmt.Sprintf("source=%s;target=%s", in.SourceBranch, target)
+	state := fmt.Sprintf("source=%s@%s;target=%s@%s",
+		in.SourceBranch, branchHead(source), target, branchHead(targetBranch))
 	return deps.Ledger.Stage(sessionID, in.Project, op, payload, deps.Effective.Revision, state)
 }
 
@@ -328,10 +341,16 @@ func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWr
 		if _, err := deps.Effective.ResolveTarget(in.Project, p.TargetBranch); err != nil {
 			return nil, err
 		}
-		if _, err := deps.GitLab.Branch(ctx, in.Project, p.SourceBranch); err != nil {
+		source, err := deps.GitLab.Branch(ctx, in.Project, p.SourceBranch)
+		if err != nil {
 			return nil, userErr("source branch", in.Project, err)
 		}
-		state = fmt.Sprintf("source=%s;target=%s", p.SourceBranch, p.TargetBranch)
+		target, err := deps.GitLab.Branch(ctx, in.Project, p.TargetBranch)
+		if err != nil {
+			return nil, userErr("target branch", in.Project, err)
+		}
+		state = fmt.Sprintf("source=%s@%s;target=%s@%s",
+			p.SourceBranch, branchHead(source), p.TargetBranch, branchHead(target))
 	case approval.OpUpdateMR:
 		var p updateMRPayload
 		if err := decodePayload(in.Payload, &p); err != nil {
@@ -507,4 +526,11 @@ func mrHead(mr *gitlab.MergeRequest) string {
 		return ""
 	}
 	return mr.DiffRefs.HeadSha
+}
+
+func branchHead(b *gitlab.Branch) string {
+	if b.Commit == nil {
+		return ""
+	}
+	return b.Commit.ID
 }

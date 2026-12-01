@@ -1,24 +1,17 @@
-flowchart TB
-    title["C4 context · gitlab-mcp · Proposed (qualified in GLM-09/10/14)"]
+---
+title: gitlab-mcp · C4 system context · Current interfaces
+---
+flowchart LR
+    operator["Operator [Person]<br/>Owns policy, credentials and deployment"]
+    contributor["Reviewer or contributor [Person]<br/>Reviews GitLab work in an MCP host"]
+    host["MCP host [External system]<br/>Runs the client and agent"]
+    gateway["Organization gateway [External system]<br/>Authenticates shared MCP callers"]
+    server["gitlab-mcp [Software system]<br/>Applies organization policy to GitLab workflows"]
+    gitlab["Self-managed GitLab [External system]<br/>Owns repositories, MRs and project permissions"]
 
-    subgraph human["Human trust boundary — surfaces the agent cannot reach"]
-        operator["Operator<br/>owns org policy · maintainer · reviewer"]
-        approvalChannel["Operator-only approval channel<br/>(config file · approval CLI, ADR-0001)"]
-    end
-
-    subgraph host["MCP host — agent execution context"]
-        client["MCP client + LLM agent<br/>e.g. Claude Code CLI (stdio)"]
-    end
-
-    server["gitlab-mcp<br/>[Go MCP server, stdio]<br/>policy-gated review reads;<br/>writes only in the qualified Docker launch profile"]
-    gitlab["Self-managed GitLab<br/>[REST API · Git over HTTPS]"]
-
-    operator -- "authors organization policy,<br/>starts the binary or container" --> server
-    operator -- "confirms staged writes<br/>(GLM-10; outside agent tools)" --> approvalChannel
-    approvalChannel -- "approval verdict for a bound preview" --> server
-    client <== "MCP over stdio:<br/>tools · resources · prompts" ==> server
-    server -- "allowlisted HTTPS REST calls,<br/>origin-pinned, no redirects (GLM-06)" --> gitlab
-    server -. "git fetch/push in the write profile<br/>from the managed workspace (GLM-12)" .-> gitlab
-
-    style human fill:#f6f8fa,stroke:#0969da,stroke-dasharray: 6 4
-    style host fill:#fff8c5,stroke:#9a6700
+    contributor -->|"Requests review"| host
+    operator -->|"Configures policy and credentials"| server
+    host -->|"Local MCP [stdio]"| server
+    host -->|"Shared MCP [HTTPS]"| gateway
+    gateway -->|"Read-only MCP [mutual TLS]"| server
+    server -->|"Reads and configured MR or discussion mutations [HTTPS REST]"| gitlab

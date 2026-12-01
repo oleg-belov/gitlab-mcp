@@ -26,7 +26,14 @@ network.
 | A3 | Unapproved direct IP denied | `wget -T3 http://203.0.113.9` (TEST-NET) | connection fails |
 | A4 | Git children denied equally | `git clone https://example.com/x` inside the container | connection fails |
 | A5 | Native Git before write qualification | repeat A1–A4 with the git binary, not just the Go client | same outcomes |
-| A6 | Writes gated on controls | start the image **without** the restricted network profile with write-scope credentials | write tools still disabled (approval path GLM-10 not qualified) |
+| A6 | Writes gated on controls | launch with `--approval-store --enable-writes` outside the restricted network profile and inspect the tool list | write tools register only under the operator attestation; machine-checked gating is the qualification goal |
+
+The launch gate is a **double opt-in**: write tools register only with
+`--approval-store` (the ledger) **and** `--enable-writes` (the explicit
+attestation of this qualified profile); either flag alone refuses to start,
+and the startup log records the attestation. The binary cannot verify the
+host's network controls itself — proving them is exactly stage A.
+[Architecture risks](../arc42/README.md#11-risks-and-technical-debt)
 
 Record: runtime version, network rules, and observed outcomes per row in the
 *Last verified* section below, plus the deployment view

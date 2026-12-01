@@ -8,7 +8,7 @@ procedure GLM-04 wires into `mise` tasks and CI. No GitLab credentials are neede
 
 - [`mise`](https://mise.jdx.dev) (the shared task runner) — `brew install mise` or
   the official installer.
-- A C compiler toolchain for pure-Go builds is not required; the build is pure Go.
+- A system C compiler for the race-detector test run.
 - No GitLab access, no private Engineering kit, no tokens.
 
 ## Procedure
@@ -16,10 +16,15 @@ procedure GLM-04 wires into `mise` tasks and CI. No GitLab credentials are neede
 | Step | Command | Expected result |
 | --- | --- | --- |
 | 1. Install pinned tools | `mise install` | Go toolchain and task tools match the versions pinned in `mise.toml` |
-| 2. Structural checks | `mise run check` | Formatting, vet, docs link check and diagram embed check all pass |
+| 2. Structural checks | `mise run check` | Formatting, vet, docs links, diagram embeds and project skill paths pass |
 | 3. Tests | `mise run test` | All Go tests pass, race detector on |
 | 4. Build | `mise run build` | `bin/gitlab-mcp` exists for the local platform |
 | 5. MCP handshake | `mise run smoke` | The binary answers an MCP `initialize` request on stdout; exit code 0 |
+| 6. Dependency advisories | `mise run advisories` | The scan reports no known vulnerabilities in reachable Go code |
+
+`mise run ci` runs steps 2–6 in order. The smoke task builds the binary before
+the handshake. To place that build outside the checkout, set `GITLAB_MCP_BIN`
+to an absolute output path for the build and smoke tasks.
 
 Step 5 exercises the GLM-04 acceptance rule: the built binary completes an MCP
 initialize exchange with stdout reserved for protocol traffic. The smoke script

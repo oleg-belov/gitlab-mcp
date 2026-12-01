@@ -210,14 +210,16 @@ func (w *writeFake) threadOut(id string) map[string]any {
 	return map[string]any{"id": id, "notes": notes}
 }
 
-// writeHarness wires the fake with an approval ledger and a policy that
-// permits writes.
-func newWriteHarness(t *testing.T) (*writeFake, *harness, *approval.Store) {
+// newWriteHarness wires the fake with an approval ledger and a policy that
+// permits writes. It returns the ledger directory: tests approve through a
+// handle opened separately from the server's, like the approve CLI process.
+func newWriteHarness(t *testing.T) (*writeFake, *harness, string) {
 	t.Helper()
 	w := newWriteFake()
 	h := newHarness(t, &w.fakeGitLab, w.handler(), writesPolicy)
 
-	store, err := approval.Open(t.TempDir())
+	storeDir := t.TempDir()
+	store, err := approval.Open(storeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +238,21 @@ func newWriteHarness(t *testing.T) (*writeFake, *harness, *approval.Store) {
 		t.Fatalf("client connect: %v", err)
 	}
 	h.client = session
-	return w, h, store
+	return w, h, storeDir
+}
+
+// approveAsCLI approves a staged request through a store handle opened
+// separately from the server's ledger handle, exercising the cross-process
+// topology of the operator approve CLI.
+func approveAsCLI(t *testing.T, dir, reqID, operator, policyRev string) {
+	t.Helper()
+	cli, err := approval.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Approve(reqID, operator, "operator-shell (uid=501)", policyRev); err != nil {
+		t.Fatalf("approve %s: %v", reqID, err)
+	}
 }
 
 // callOn is call() against an explicit session.
@@ -293,7 +309,7 @@ const (
 // TestApprovedMRCreateFlow: stage → operator approve → execute → exactly one
 // MR created with the approved payload.
 func TestApprovedMRCreateFlow(t *testing.T) {
-	w, h, store := newWriteHarness(t)
+	w, h, storeDir := newWriteHarness(t)
 
 	preview := callOn(t, h.client, "stage_create_mr", map[string]any{
 		"project": "platform/sandbox", "source_branch": "feature",
@@ -309,11 +325,10 @@ func TestApprovedMRCreateFlow(t *testing.T) {
 		t.Fatal("staging must not write")
 	}
 
-	// Operator-only channel: approve through a fresh store handle (the CLI path).
+	// Operator-only channel: approve through a store handle opened separately
+	// from the server's, like the approve CLI process.
 	reqID := preview["request_id"].(string)
-	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatalf("approve: %v", err)
-	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
 
 	payload := preview["payload"].(map[string]any)
 	out := callOn(t, h.client, "execute_write", map[string]any{
@@ -379,15 +394,13 @@ func TestWriteDeniedWithoutApproval(t *testing.T) {
 // TestPayloadEditDetected: tampering with the payload between approval and
 // execution performs zero writes.
 func TestPayloadEditDetected(t *testing.T) {
-	w, h, store := newWriteHarness(t)
+	w, h, storeDir := newWriteHarness(t)
 
 	preview := callOn(t, h.client, "stage_create_mr", map[string]any{
 		"project": "platform/sandbox", "source_branch": "feature", "title": "Safe title",
 	})
 	reqID := preview["request_id"].(string)
-	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
 
 	payload := preview["payload"].(map[string]any)
 	tampered := map[string]any{}
@@ -411,16 +424,14 @@ func TestPayloadEditDetected(t *testing.T) {
 // TestStaleStateDetected: the MR head moving between staging and execution
 // fails the binding with zero writes.
 func TestStaleStateDetected(t *testing.T) {
-	w, h, store := newWriteHarness(t)
+	w, h, storeDir := newWriteHarness(t)
 
 	preview := callOn(t, h.client, "stage_add_discussion", map[string]any{
 		"project": "platform/sandbox", "mr_iid": 1, "body": "Inline note",
 		"version_id": 101, "new_path": "a.go", "new_line": 3,
 	})
 	reqID := preview["request_id"].(string)
-	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
 
 	// The MR advances before execution: the anchored head is stale.
 	w.mrs[1] = fakeMR{iid: 1, title: "Existing MR", source: "feature", target: "main",
@@ -440,11 +451,73 @@ func TestStaleStateDetected(t *testing.T) {
 	}
 }
 
+// TestCreateMRSourceMovedAfterApproval: the source branch advancing between
+// approval and execution fails the binding with zero writes — the MR must be
+// created from the commits the operator approved.
+func TestCreateMRSourceMovedAfterApproval(t *testing.T) {
+	w, h, storeDir := newWriteHarness(t)
+
+	preview := callOn(t, h.client, "stage_create_mr", map[string]any{
+		"project": "platform/sandbox", "source_branch": "feature", "title": "Add feature",
+	})
+	reqID := preview["request_id"].(string)
+	if st, _ := preview["state"].(string); !strings.Contains(st, "@cccccccccccccccccccccccccccccccccccccccc") {
+		t.Fatalf("preview must bind the exact source commit: %q", st)
+	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
+
+	// The source branch advances after approval.
+	b := w.branches["feature"]
+	b.head = "dddddddddddddddddddddddddddddddddddddddd"
+	w.branches["feature"] = b
+
+	payload := preview["payload"].(map[string]any)
+	msg := callErrOn(t, h.client, "execute_write", map[string]any{
+		"request_id": reqID, "project": "platform/sandbox",
+		"operation": "create_mr", "payload": payload,
+	})
+	if !strings.Contains(msg, "state changed") {
+		t.Fatalf("moved source branch must be detected: %q", msg)
+	}
+	if w.createdMRs.Load() != 0 {
+		t.Fatal("moved source must not create the MR")
+	}
+}
+
+// TestCreateMRTargetMovedAfterApproval: a target branch that moves between
+// approval and execution fails the binding the same way.
+func TestCreateMRTargetMovedAfterApproval(t *testing.T) {
+	w, h, storeDir := newWriteHarness(t)
+
+	preview := callOn(t, h.client, "stage_create_mr", map[string]any{
+		"project": "platform/sandbox", "source_branch": "feature", "title": "Add feature",
+	})
+	reqID := preview["request_id"].(string)
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
+
+	// The integration branch advances after approval.
+	b := w.branches["main"]
+	b.head = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	w.branches["main"] = b
+
+	payload := preview["payload"].(map[string]any)
+	msg := callErrOn(t, h.client, "execute_write", map[string]any{
+		"request_id": reqID, "project": "platform/sandbox",
+		"operation": "create_mr", "payload": payload,
+	})
+	if !strings.Contains(msg, "state changed") {
+		t.Fatalf("moved target branch must be detected: %q", msg)
+	}
+	if w.createdMRs.Load() != 0 {
+		t.Fatal("moved target must not create the MR")
+	}
+}
+
 // TestReplyAndResolveRecovery: a reply that lands followed by a resolve that
 // fails at GitLab is reported honestly; re-staging the resolve succeeds
 // without a duplicate reply.
 func TestReplyAndResolveRecovery(t *testing.T) {
-	w, h, store := newWriteHarness(t)
+	w, h, storeDir := newWriteHarness(t)
 
 	// Stage + approve + execute the reply.
 	reply := callOn(t, h.client, "stage_reply", map[string]any{
@@ -452,9 +525,7 @@ func TestReplyAndResolveRecovery(t *testing.T) {
 		"body": "Verified against the current head.",
 	})
 	reqID := reply["request_id"].(string)
-	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
 	out := callOn(t, h.client, "execute_write", map[string]any{
 		"request_id": reqID, "project": "platform/sandbox",
 		"operation": "reply", "payload": reply["payload"],
@@ -472,9 +543,7 @@ func TestReplyAndResolveRecovery(t *testing.T) {
 		"project": "platform/sandbox", "mr_iid": 1, "discussion_id": "d1", "resolve": true,
 	})
 	reqID2 := resolve["request_id"].(string)
-	if err := store.Approve(reqID2, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID2, "operator-a", h.deps.Effective.Revision)
 	errMsg := callErrOn(t, h.client, "execute_write", map[string]any{
 		"request_id": reqID2, "project": "platform/sandbox",
 		"operation": "resolve_thread", "payload": resolve["payload"],
@@ -490,9 +559,7 @@ func TestReplyAndResolveRecovery(t *testing.T) {
 		"project": "platform/sandbox", "mr_iid": 1, "discussion_id": "d1", "resolve": true,
 	})
 	reqID3 := resolve2["request_id"].(string)
-	if err := store.Approve(reqID3, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID3, "operator-a", h.deps.Effective.Revision)
 	out2 := callOn(t, h.client, "execute_write", map[string]any{
 		"request_id": reqID3, "project": "platform/sandbox",
 		"operation": "resolve_thread", "payload": resolve2["payload"],
@@ -525,12 +592,13 @@ func registerWithLedger(s *mcp.Server, deps Deps) {
 
 // rebaseHarness wires the fake GitLab (capability checks only) with a real
 // local git remote + managed workspace for the rebase publish flow.
-func rebaseHarness(t *testing.T) (*writeFake, *harness, *approval.Store, string) {
+func rebaseHarness(t *testing.T) (*writeFake, *harness, string, string) {
 	t.Helper()
 	w := newWriteFake()
 	h := newHarness(t, &w.fakeGitLab, w.handler(), writesPolicy)
 
-	store, err := approval.Open(t.TempDir())
+	storeDir := t.TempDir()
+	store, err := approval.Open(storeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +641,7 @@ func rebaseHarness(t *testing.T) (*writeFake, *harness, *approval.Store, string)
 		t.Fatalf("client connect: %v", err)
 	}
 	h.client = session
-	return w, h, store, bare
+	return w, h, storeDir, bare
 }
 
 func runGit(t *testing.T, dir, name string, args ...string) string {
@@ -595,7 +663,7 @@ func bareRef(t *testing.T, bare, ref string) string {
 // TestApprovedRebasePublishFlow: the rebased branch lands on the approved
 // source head's branch, exactly once, after operator approval.
 func TestApprovedRebasePublishFlow(t *testing.T) {
-	_, h, store, bare := rebaseHarness(t)
+	_, h, storeDir, bare := rebaseHarness(t)
 
 	preview := callOn(t, h.client, "stage_rebase_publish", map[string]any{
 		"project": "platform/sandbox", "source_branch": "feature",
@@ -611,9 +679,7 @@ func TestApprovedRebasePublishFlow(t *testing.T) {
 	}
 
 	reqID := preview["request_id"].(string)
-	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
 	out := callOn(t, h.client, "execute_write", map[string]any{
 		"request_id": reqID, "project": "platform/sandbox",
 		"operation": "rebase_publish", "payload": p,
@@ -636,16 +702,14 @@ func TestApprovedRebasePublishFlow(t *testing.T) {
 // TestRebasePublishCompetingUpdate: the source branch moves after approval;
 // execution must fail with zero publication.
 func TestRebasePublishCompetingUpdate(t *testing.T) {
-	_, h, store, bare := rebaseHarness(t)
+	_, h, storeDir, bare := rebaseHarness(t)
 
 	preview := callOn(t, h.client, "stage_rebase_publish", map[string]any{
 		"project": "platform/sandbox", "source_branch": "feature",
 	})
 	reqID := preview["request_id"].(string)
 	p := preview["payload"].(map[string]any)
-	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
-		t.Fatal(err)
-	}
+	approveAsCLI(t, storeDir, reqID, "operator-a", h.deps.Effective.Revision)
 
 	// Competing push advances feature beyond the approved head.
 	seed := filepath.Join(t.TempDir(), "compete")

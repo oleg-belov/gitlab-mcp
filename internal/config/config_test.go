@@ -20,7 +20,6 @@ projects:
     targets:
       permitted: [main, release/18.5]
       releaseTarget: release/18.5
-    requiredApprovals: 2
     templates:
       mrTemplate: .gitlab/merge_request_templates/Default.md
   - id: platform/legacy-app
@@ -54,8 +53,11 @@ func TestLoadValidPolicy(t *testing.T) {
 	if sandbox.DefaultTarget != "main" {
 		t.Fatalf("sandbox default target = %q, want main", sandbox.DefaultTarget)
 	}
-	if sandbox.RequiredApprovals != 2 {
-		t.Fatalf("sandbox approvals = %d, want 2 (narrowed upward)", sandbox.RequiredApprovals)
+	if sandbox.RequiredApprovals != 1 {
+		// Counts above 1 are rejected at validation until the approval
+		// channel can authenticate distinct approvers, so every project
+		// resolves to the floor.
+		t.Fatalf("sandbox approvals = %d, want 1 (the approval floor)", sandbox.RequiredApprovals)
 	}
 	if sandbox.MRTemplate != ".gitlab/merge_request_templates/Default.md" {
 		t.Fatalf("sandbox MR template = %q", sandbox.MRTemplate)
@@ -125,7 +127,7 @@ func TestRevisionStableAcrossCosmeticEdits(t *testing.T) {
 		t.Fatalf("revision changed on a cosmetic edit: %s vs %s", a.Revision, b.Revision)
 	}
 
-	sem := strings.Replace(basePolicy, "requiredApprovals: 2", "requiredApprovals: 3", 1)
+	sem := strings.Replace(basePolicy, "Default.md", "Other.md", 1)
 	c := parseStr(t, sem)
 	if a.Revision == c.Revision {
 		t.Fatal("revision did not change on a semantic edit")
@@ -230,6 +232,25 @@ projects: [{id: "a/b"}, {id: "a/b"}]
 			wantErr: "duplicate project",
 		},
 		{
+			name: "approval floor above 1",
+			yaml: `
+schemaVersion: 1
+gitlab: {origin: "https://g.internal", tokenEnv: T}
+defaults: {requiredApprovals: 2}
+projects: [{id: "a/b"}]
+`,
+			wantErr: "exceeds the supported maximum of 1",
+		},
+		{
+			name: "project approvals above 1",
+			yaml: `
+schemaVersion: 1
+gitlab: {origin: "https://g.internal", tokenEnv: T}
+projects: [{id: "a/b", requiredApprovals: 2}]
+`,
+			wantErr: "exceeds the supported maximum of 1",
+		},
+		{
 			name: "token env must be a name",
 			yaml: `
 schemaVersion: 1
@@ -323,7 +344,7 @@ func TestSummaryRender(t *testing.T) {
 	out := e.Summarize().Render()
 	for _, want := range []string{
 		e.Revision, "platform/gitlab-mcp-sandbox", "default target:    main",
-		"release target:    release/18.5", "approvals:         2",
+		"release target:    release/18.5", "approvals:         1",
 		"env GITLAB_MCP_TOKEN (set: true)",
 	} {
 		if !strings.Contains(out, want) {
