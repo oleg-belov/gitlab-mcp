@@ -1,0 +1,118 @@
+package tools
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// promptsPolicy configures the organization workflow document so the
+// customization path is exercised end to end.
+const promptsPolicy = `
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_TOKEN
+defaults:
+  permittedOperations: [read]
+workflow:
+  reviewPrompt: workflow/review.md
+projects:
+  - id: platform/sandbox
+    targets:
+      permitted: [main]
+    templates:
+      mrTemplate: .gitlab/merge_request_templates/Default.md
+      mrTemplateRef: main
+`
+
+const orgReviewDoc = "IyBPcmdhbml6YXRpb24gcmV2aWV3IHdvcmtmbG93CkNoZWNrIHRoZSBjaGFuZ2UtcmlzayBtYXRyaXggYmVmb3JlIHJldmlld2luZy4="
+
+// decodes to "# Organization review workflow\nCheck the change-risk matrix before reviewing."
+
+func newPromptsHarness(t *testing.T) *harness {
+	t.Helper()
+	f := &fakeGitLab{
+		projects: map[string]int{"platform/sandbox": 30},
+		branches: map[string]fakeBranch{},
+		files: map[string]fakeFile{
+			"main:workflow/review.md": {content: orgReviewDoc, sha: "org1", commitID: "c1"},
+		},
+	}
+	h := newHarness(t, f, f.handler(), promptsPolicy)
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "gitlab-mcp-test", Version: "test"}, nil)
+	Register(server, h.deps)
+	RegisterPrompts(server, h.deps)
+
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = server.Run(context.Background(), st) }()
+	mc := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	session, err := mc.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	h.client = session
+	return h
+}
+
+// TestPromptsDiscoveredAndGrounded: a second agent discovers the three
+// default workflows and gets policy-grounded instructions.
+func TestPromptsDiscoveredAndGrounded(t *testing.T) {
+	h := newPromptsHarness(t)
+
+	list, err := h.client.ListPrompts(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListPrompts: %v", err)
+	}
+	found := map[string]bool{}
+	for _, p := range list.Prompts {
+		found[p.Name] = true
+	}
+	for _, want := range []string{"open_or_update_mr", "review_mr", "verify_review_comment"} {
+		if !found[want] {
+			t.Fatalf("prompt %q not discovered", want)
+		}
+	}
+
+	res, err := h.client.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "open_or_update_mr",
+		Arguments: map[string]string{"project": "platform/sandbox", "source_branch": "feature"},
+	})
+	if err != nil {
+		t.Fatalf("GetPrompt: %v", err)
+	}
+	text := res.Messages[0].Content.(*mcp.TextContent).Text
+	for _, want := range []string{
+		"platform/sandbox", "main", // policy-resolved target
+		"compare", "get_mr_template", "stage_create_mr", // tool grounding
+		"change-risk matrix", // the organization's own workflow step
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("prompt text missing %q:\n%s", want, text)
+		}
+	}
+
+	// Review prompt grounds severity discipline.
+	res, err = h.client.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "review_mr",
+		Arguments: map[string]string{"project": "platform/sandbox", "mr_iid": "1"},
+	})
+	if err != nil {
+		t.Fatalf("GetPrompt(review): %v", err)
+	}
+	text = res.Messages[0].Content.(*mcp.TextContent).Text
+	if !strings.Contains(text, "base_sha") || !strings.Contains(text, "[P0]") {
+		t.Fatalf("review prompt not grounded: %s", text)
+	}
+
+	// Missing required arguments fail cleanly.
+	if _, err := h.client.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "verify_review_comment",
+		Arguments: map[string]string{"project": "platform/sandbox"},
+	}); err == nil {
+		t.Fatal("missing discussion_id must fail")
+	}
+}

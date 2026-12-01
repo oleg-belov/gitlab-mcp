@@ -28,7 +28,12 @@ GitLab token is read from the environment variable named by `gitlab.tokenEnv`.
 See [examples/config/organization.yaml](../../examples/config/organization.yaml)
 and the override fixture
 [examples/config/organization-override.yaml](../../examples/config/organization-override.yaml)
-(target + template change per ADR-0001).
+(target + template change per ADR-0001). For `workflow.reviewPrompt`, copy and
+edit the example organization review workflow
+[examples/workflow/review.md](../../examples/workflow/review.md) — it shows how
+an organization inserts review steps and overrides the evidence the MR draft
+must contain. When configured, the document is fetched from each project's
+repository (default branch) and prepended to the default workflow prompts.
 
 ## Precedence
 
@@ -84,5 +89,5 @@ approvals — either by restart or by revision mismatch at execution time.
 
 - `validate` reports whether the token environment variable is set, but the
   server does not yet bind it into the GitLab client (lands with GLM-06/07).
-- Organization workflow prompt references are validated as strings; loading
-  the referenced documents lands with GLM-08/13.
+- Organization workflow prompt documents are loaded at prompt time from the
+  project repository (GLM-13); there is no caching yet.

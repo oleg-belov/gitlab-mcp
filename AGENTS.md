@@ -29,6 +29,7 @@ and each commit should leave them green (commits are checkpoints).
 | C4 / sequence / deployment diagrams | [docs/arc42/diagrams/](docs/arc42/diagrams/) | Architecture maintainer |
 | Operator runbooks | [docs/runbooks/](docs/runbooks/) | Release maintainer |
 | Coding rules | [docs/coding-standards.md](docs/coding-standards.md) | Go maintainer |
+| Default MR workflow prompts (editable sources) | [internal/tools/prompts.go](internal/tools/prompts.go) + [examples/workflow/review.md](examples/workflow/review.md) | Agent workflow maintainer |
 | Licensing/conduct/security | [LICENSE](LICENSE) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Repository maintainer |
 
 Diagrams are edited in `docs/arc42/diagrams/*.mmd` and embedded in the arc42

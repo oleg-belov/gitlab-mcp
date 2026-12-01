@@ -14,9 +14,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -33,6 +35,8 @@ type Deps struct {
 	Effective *config.Effective
 	GitLab    *gitlab.Client
 	Gate      *capabilities.Gate
+	Ledger    *approval.Store    // nil keeps the server read-only (no write tools registered)
+	Git       *gitwork.Workspace // nil disables rebase tools (qualified launch profile only)
 }
 
 // Register adds all review-read tools and the MR template resource template.

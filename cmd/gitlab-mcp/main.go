@@ -8,6 +8,7 @@
 //	serve     run the MCP server over stdio (default)
 //	validate  load and validate an organization policy file without GitLab
 //	          access, printing the redacted effective policy summary
+//	approve   operator-only confirmation of a staged write (outside the agent)
 package main
 
 import (
@@ -22,7 +23,9 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+	"time"
 
+	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
@@ -43,6 +46,9 @@ func main() {
 		case "validate":
 			runValidate(os.Args[2:])
 			return
+		case "approve":
+			runApprove(os.Args[2:])
+			return
 		case "serve":
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 		case "-h", "--help", "help":
@@ -60,6 +66,7 @@ func main() {
 	}
 
 	configPath := flag.String("config", "", "path to the organization policy file")
+	approvalStore := flag.String("approval-store", "", "directory for the operator approval ledger; enables write tools (qualified Docker launch profile only)")
 	showVersion := flag.Bool("version", false, "print the version to stdout and exit")
 	flag.Parse()
 
@@ -71,13 +78,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, *configPath); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *configPath, *approvalStore); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("gitlab-mcp exited with error", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, configPath string) error {
+func run(ctx context.Context, configPath, approvalStore string) error {
 	server := newServer(version())
 
 	if configPath != "" {
@@ -86,8 +93,21 @@ func run(ctx context.Context, configPath string) error {
 			return err
 		}
 		tools.Register(server, deps)
-		slog.Info("review-read tools registered",
+		tools.RegisterPrompts(server, deps)
+		slog.Info("review-read tools and workflow prompts registered",
 			"projects", len(deps.Effective.Projects), "revision", deps.Effective.Revision)
+
+		if approvalStore != "" {
+			ledger, err := approval.Open(approvalStore)
+			if err != nil {
+				return err
+			}
+			deps.Ledger = ledger
+			tools.RegisterWrites(server, deps)
+			slog.Info("write tools registered (operator-approved writes)", "store", approvalStore)
+		} else {
+			slog.Info("no approval store configured; server stays read-only")
+		}
 	} else {
 		slog.Info("no organization policy configured; running with defaults and no tools")
 	}
@@ -161,6 +181,40 @@ func runValidate(args []string) {
 	fmt.Print(eff.Summarize().Render())
 }
 
+// runApprove implements the operator-only approval channel (GLM-10, ADR-0001):
+// it runs on the operator's shell, outside the agent's tools and execution
+// context, and confirms exactly one staged write binding.
+func runApprove(args []string) {
+	fs := flag.NewFlagSet("approve", flag.ExitOnError)
+	storeDir := fs.String("store", "", "approval store directory the server was started with (required)")
+	id := fs.String("id", "", "request id from the staged preview (required)")
+	operator := fs.String("operator", "", "operator identity recorded in the audit trail (required)")
+	policyRev := fs.String("policy-revision", "", "policy revision the server is running (required; printed at startup and by validate)")
+	if err := fs.Parse(args); err != nil {
+		os.Exit(2)
+	}
+	if *storeDir == "" || *id == "" || *operator == "" || *policyRev == "" {
+		fs.Usage()
+		os.Exit(2)
+	}
+	store, err := approval.Open(*storeDir)
+	if err != nil {
+		slog.Error("approval store unavailable", "err", err)
+		os.Exit(1)
+	}
+	if err := store.Approve(*id, *operator, *policyRev); err != nil {
+		slog.Error("approval refused", "err", err)
+		os.Exit(1)
+	}
+	b, ok := store.Get(*id)
+	if !ok {
+		slog.Error("request vanished", "id", *id)
+		os.Exit(1)
+	}
+	fmt.Printf("approved %s: operation=%s project=%s expires=%s\n",
+		b.RequestID, b.Operation, b.Project, b.ExpiresAt.Format(time.RFC3339))
+}
+
 func newServer(v string) *mcp.Server {
 	return mcp.NewServer(&mcp.Implementation{Name: serverName, Version: v}, nil)
 }
@@ -169,6 +223,8 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
   gitlab-mcp serve --config <org-policy.yaml>     MCP server over stdio (default)
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
+  gitlab-mcp approve --store <dir> --id <req> --operator <name> --policy-revision <rev>
+                                                  operator-only write approval (outside the agent)
   gitlab-mcp --version
 `)
 }
