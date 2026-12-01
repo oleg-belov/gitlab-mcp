@@ -1,0 +1,17 @@
+gitlab-mcp
+Copyright 2026 the gitlab-mcp authors
+
+This product includes software developed as part of the gitlab-mcp project and is
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The final copyright holder named in this notice is provisional pending confirmation
+with the repository owner before public publication (backlog GLM-03).
+
+Third-party components:
+
+- modelcontextprotocol/go-sdk (https://github.com/modelcontextprotocol/go-sdk),
+  Apache License 2.0 — used as the MCP protocol implementation.
+- Go standard library — BSD-style license (https://go.dev/LICENSE).
+
+All examples, fixture names and endpoints in this repository (for example
+`gitlab-mcp-sandbox`) are synthetic placeholders.
