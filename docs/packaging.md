@@ -1,0 +1,114 @@
+# Packaging and deployment
+
+Both packages build from the same revision with the same stdio entry point
+(GLM-16):
+
+| Artifact | Command | Contents |
+| --- | --- | --- |
+| Standalone binary | `mise run build` → `bin/gitlab-mcp` | static Go binary for the local platform |
+| Container image | `mise run docker-build` → `gitlab-mcp:dev` | distroless, non-root, static binary only |
+
+Neither artifact contains a token or an organization policy file; the image
+build excludes docs, scripts and example fixtures. Both smoke checks run
+offline: `mise run smoke` (binary) and `mise run docker-smoke` (image:
+build + `--version` + preflight validate from a read-only mount + MCP
+initialize handshake through the container).
+
+## Identity of a build
+
+Plain builds report version `dev` (`gitlab-mcp --version`). Release builds
+stamp the artifact version (`go build -ldflags` / release pipeline, GLM-14);
+upgrade and rollback are keyed to that artifact version **plus** the policy
+revision printed at startup — a policy change without an artifact change is
+still a deployment change.
+
+## Registering with an MCP client
+
+Both launch paths consume the same operator configuration file (mounted or
+copied read-only), the token via environment variable named by
+`gitlab.tokenEnv`, and the internal CA bundle via `gitlab.caCertificate`.
+
+### Standalone binary (read-only profile)
+
+```sh
+# Claude Code CLI
+claude mcp add gitlab -- \
+  /usr/local/bin/gitlab-mcp serve --config /etc/gitlab-mcp/organization.yaml
+```
+
+```jsonc
+// Generic MCP client configuration (e.g. Claude Desktop style)
+{
+  "mcpServers": {
+    "gitlab": {
+      "command": "/usr/local/bin/gitlab-mcp",
+      "args": ["serve", "--config", "/etc/gitlab-mcp/organization.yaml"],
+      "env": { "GITLAB_MCP_TOKEN": "<token value>" }
+    }
+  }
+}
+```
+
+The standalone profile is **read-only by construction**: no write tools exist
+in the server until the approval path (GLM-10) is qualified, and the write
+runtime (GLM-09/12) is only qualified on the Docker launch profile.
+
+### Docker image
+
+```sh
+docker run --rm -i \
+  --read-only \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,size=64m \
+  -v /etc/gitlab-mcp/organization.yaml:/etc/gitlab-mcp/organization.yaml:ro \
+  -v /etc/gitlab-mcp/internal-ca.pem:/etc/gitlab-mcp/internal-ca.pem:ro \
+  -e GITLAB_MCP_TOKEN \
+  gitlab-mcp:1.0.0 serve --config /etc/gitlab-mcp/organization.yaml
+```
+
+The flags above are the *baseline* hardening. The **write-capable launch
+profile** additionally requires the network controls qualified in GLM-09
+(restricted egress to the configured GitLab origin for the process and its git
+children) and is documented in the
+[egress runbook](runbooks/egress.md). Until that qualification passes, all
+profiles are read-only regardless of launch path or token scopes.
+
+Claude Code CLI registration:
+
+```sh
+claude mcp add gitlab -- \
+  docker run --rm -i \
+  -v /etc/gitlab-mcp/organization.yaml:/etc/gitlab-mcp/organization.yaml:ro \
+  -e GITLAB_MCP_TOKEN \
+  gitlab-mcp:1.0.0 serve --config /etc/gitlab-mcp/organization.yaml
+```
+
+## Preflight before connecting
+
+```sh
+gitlab-mcp validate --config /etc/gitlab-mcp/organization.yaml
+```
+
+Prints the redacted effective policy and its revision. Record the revision
+with the deployment; approvals (GLM-10) bind to it and a policy change
+invalidates outstanding approvals at restart.
+
+## Upgrade and rollback
+
+1. Note the current artifact version (`gitlab-mcp --version` / image tag) and
+   the policy revision from the last validate/startup.
+2. Replace the artifact (new binary or new pinned image tag); configuration
+   format changes are schema-versioned — the new binary validates the old
+   file during preflight before you switch.
+3. Restart the server process/container. Policy takes effect at restart;
+   outstanding approvals from older revisions are invalidated by design.
+4. **Rollback**: redeploy the previous artifact version and confirm the
+   startup revision matches the recorded one. Approval records are never
+   replayed across revisions.
+
+## Known gaps
+
+- Release artifact versioning and checksums land with GLM-14; today's builds
+  report `dev` and images are developer tags.
+- The write-capable Docker profile awaits GLM-09 qualification; network
+  flags shown here are the baseline, not the qualified profile.

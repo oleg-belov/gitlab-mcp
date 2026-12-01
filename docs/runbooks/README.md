@@ -7,8 +7,10 @@ their file lands (they are added by GLM-09 and GLM-14).
 | Runbook | Purpose |
 | --- | --- |
 | [Local validation](local-validation.md) | Install prerequisites and run the full contributor check path on a clean checkout |
+| [GitLab-only egress verification](egress.md) | Qualify the network boundary of the Docker launch profile (GLM-09) |
 
-Planned (backlog): Docker egress verification (GLM-09), approval and audit
-troubleshooting plus release/rollback procedures (GLM-14). The
+Planned (backlog): approval and audit troubleshooting plus release/rollback
+procedures (GLM-14). Packaging and MCP client setup for both launch paths is
+described in [packaging](../packaging.md). The
 [documentation map](../README.md) links the architecture records that describe the
 mechanisms these runbooks exercise.

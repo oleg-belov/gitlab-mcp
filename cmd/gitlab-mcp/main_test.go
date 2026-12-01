@@ -48,24 +48,17 @@ func TestVersionFallback(t *testing.T) {
 	}
 }
 
-func TestCheckConfigPath(t *testing.T) {
-	t.Run("missing file fails", func(t *testing.T) {
-		if err := checkConfigPath(t.TempDir() + "/nope.yaml"); err == nil {
-			t.Fatal("expected error for missing config file")
-		}
-	})
-	t.Run("directory fails", func(t *testing.T) {
-		if err := checkConfigPath(t.TempDir()); err == nil {
-			t.Fatal("expected error for directory config path")
-		}
-	})
-	t.Run("existing file passes", func(t *testing.T) {
-		path := t.TempDir() + "/org.yaml"
-		if err := os.WriteFile(path, []byte("schemaVersion: 1"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := checkConfigPath(path); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-	})
+func TestRunRejectsInvalidConfig(t *testing.T) {
+	// run() loads the organization policy at startup; a malformed file must
+	// fail before any MCP traffic starts.
+	if err := run(context.Background(), t.TempDir()+"/missing.yaml"); err == nil {
+		t.Fatal("expected error for missing config file")
+	}
+	bad := t.TempDir() + "/bad.yaml"
+	if err := os.WriteFile(bad, []byte("schemaVersion: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), bad); err == nil {
+		t.Fatal("expected error for unsupported schema version")
+	}
 }
