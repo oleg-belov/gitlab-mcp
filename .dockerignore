@@ -1,0 +1,12 @@
+.git
+bin
+mise.toml
+.github
+docs
+*.md
+scripts
+examples/config/organization-override.yaml
+LICENSE
+NOTICE
+Dockerfile
+.dockerignore

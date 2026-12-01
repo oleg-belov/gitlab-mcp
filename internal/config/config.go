@@ -68,6 +68,11 @@ type Gitlab struct {
 	// TokenEnv names the environment variable carrying the GitLab token.
 	// The value is loaded separately at serve time and never logged.
 	TokenEnv string `yaml:"tokenEnv"`
+	// Proxy is an optional, deliberate forward-proxy URL (e.g.
+	// http://proxy.internal:3128) for deployments whose approved egress path
+	// routes through one. When unset, the client connects directly and
+	// environment proxies (HTTP(S)_PROXY) are ignored.
+	Proxy string `yaml:"proxy,omitempty"`
 }
 
 // Defaults applies to every project unless narrowed per project.
@@ -221,6 +226,9 @@ func validateGitlab(g *Gitlab) error {
 	}
 	if !envVarRe.MatchString(g.TokenEnv) {
 		return fmt.Errorf("config: gitlab.tokenEnv %q must be an environment variable name (A-Z0-9_)", g.TokenEnv)
+	}
+	if g.Proxy != "" && !strings.HasPrefix(g.Proxy, "http://") {
+		return fmt.Errorf("config: gitlab.proxy must be an http:// URL, got %q", g.Proxy)
 	}
 	return nil
 }

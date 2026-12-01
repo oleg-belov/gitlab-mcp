@@ -16,6 +16,8 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -114,11 +116,20 @@ func buildDeps(configPath string) (tools.Deps, error) {
 			return tools.Deps{}, fmt.Errorf("ca certificate: %w", err)
 		}
 	}
+	var proxy func(*http.Request) (*url.URL, error)
+	if proxyURL := eff.File.Gitlab.Proxy; proxyURL != "" {
+		u, err := url.Parse(proxyURL)
+		if err != nil {
+			return tools.Deps{}, fmt.Errorf("gitlab.proxy: %w", err)
+		}
+		proxy = http.ProxyURL(u)
+	}
 	client, err := gitlab.New(gitlab.Options{
 		Origin:     eff.File.Gitlab.Origin,
 		PathPrefix: eff.File.Gitlab.PathPrefix,
 		CACert:     caCert,
 		Token:      token,
+		Proxy:      proxy,
 	})
 	if err != nil {
 		return tools.Deps{}, err

@@ -384,3 +384,21 @@ func TestOverrideFixtureChangesTargetAndTemplate(t *testing.T) {
 		t.Fatal("override lowered the approval floor")
 	}
 }
+
+func TestProxyValidation(t *testing.T) {
+	valid := `
+schemaVersion: 1
+gitlab:
+  origin: https://g.internal
+  tokenEnv: T
+  proxy: http://proxy.internal:3128
+projects: [{id: "a/b"}]
+`
+	if _, err := Parse([]byte(valid)); err != nil {
+		t.Fatalf("http proxy should be accepted: %v", err)
+	}
+	bad := strings.Replace(valid, "http://proxy.internal:3128", "https://proxy.internal:3128", 1)
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "http://") {
+		t.Fatalf("https proxy scheme should be rejected: %v", err)
+	}
+}

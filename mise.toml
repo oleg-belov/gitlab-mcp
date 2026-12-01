@@ -35,3 +35,15 @@ run = "scripts/mcp-smoke.sh"
 [tasks.advisories]
 description = "Dependency advisory scan (govulncheck)"
 run = "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./..."
+
+[tasks.docker-build]
+description = "Build the container image (same revision as the binary)"
+run = "docker build -t gitlab-mcp:dev ."
+
+[tasks.docker-smoke]
+description = "Container smoke test: image build + MCP handshake + read-only config mount"
+run = "scripts/docker-smoke.sh"
+
+[tasks.egress-check]
+description = "Docker egress boundary verification (GLM-09 stage B)"
+run = "scripts/verify-egress.sh"
