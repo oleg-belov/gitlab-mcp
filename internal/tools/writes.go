@@ -30,6 +30,8 @@ func policyOp(op approval.Operation) config.Operation {
 		return config.OpCreateMR
 	case approval.OpAddDiscussion, approval.OpReply, approval.OpResolveThread:
 		return config.OpComment
+	case approval.OpRebasePublish:
+		return config.OpWriteBranch
 	default:
 		return config.OpRead
 	}
@@ -71,6 +73,14 @@ type resolvePayload struct {
 	MRIID        int    `json:"mr_iid"`
 	DiscussionID string `json:"discussion_id"`
 	Resolve      bool   `json:"resolve"`
+}
+
+type rebasePublishPayload struct {
+	SourceBranch string `json:"source_branch"`
+	TargetBranch string `json:"target_branch"`
+	SourceHead   string `json:"source_head"`
+	TargetHead   string `json:"target_head"`
+	RebasedHead  string `json:"rebased_head"`
 }
 
 // ---- stage/execute input structs (shared between both steps) ----
@@ -116,6 +126,12 @@ type stageResolveInput struct {
 	Resolve      bool   `json:"resolve" jsonschema:"true to resolve, false to unresolve"`
 }
 
+type stageRebaseInput struct {
+	Project      string `json:"project" jsonschema:"GitLab project path"`
+	SourceBranch string `json:"source_branch" jsonschema:"Already-pushed source branch to rebase and publish"`
+	TargetBranch string `json:"target,omitempty" jsonschema:"Target branch; defaults to the policy-resolved work target and must be policy-permitted"`
+}
+
 // executeWriteInput re-presents the staged payload in full: any difference
 // from the approved preview fails the binding with zero writes.
 type executeWriteInput struct {
@@ -138,6 +154,8 @@ func RegisterWrites(s *mcp.Server, deps Deps) {
 		"Stage a reply to an MR discussion for operator approval. Resolution of the thread is a separate, explicitly chosen operation.", stageReply)
 	registerSession[stageResolveInput](s, deps, "stage_resolve_thread",
 		"Stage a thread resolution change (resolve or unresolve) for operator approval.", stageResolveThread)
+	registerSession[stageRebaseInput](s, deps, "stage_rebase_publish",
+		"Stage a rebase of an already-pushed source branch onto its policy-resolved target, for operator approval. The preview binds the exact source, target and rebased commits; publication happens only after approval and is lease-guarded against the approved source head.", stageRebasePublish)
 	registerSession[executeWriteInput](s, deps, "execute_write",
 		"Execute an approved staged write exactly once. Re-presents the payload from the preview verbatim; any difference, expired or replayed request performs zero writes.", executeWrite)
 }
@@ -260,6 +278,37 @@ func stageResolveThread(ctx context.Context, deps Deps, sessionID string, in sta
 	return deps.Ledger.Stage(sessionID, in.Project, op, payload, deps.Effective.Revision, state)
 }
 
+func stageRebasePublish(ctx context.Context, deps Deps, sessionID string, in stageRebaseInput) (*approval.Preview, error) {
+	const op = approval.OpRebasePublish
+	if err := deps.Gate.Authorize(ctx, in.Project, policyOp(op)); err != nil {
+		return nil, err
+	}
+	if deps.Git == nil {
+		return nil, fmt.Errorf("no git workspace configured: rebase requires a managed workspace (qualified launch profile)")
+	}
+	target, err := deps.Effective.ResolveTarget(in.Project, in.TargetBranch)
+	if err != nil {
+		return nil, err
+	}
+	fetch, err := deps.Git.Fetch(ctx, in.SourceBranch, target)
+	if err != nil {
+		return nil, err
+	}
+	rebasedHead, err := deps.Git.Rebase(ctx, in.SourceBranch, target)
+	if err != nil {
+		return nil, err // conflicts surface here: nothing staged, nothing written
+	}
+	payload := rebasePublishPayload{
+		SourceBranch: in.SourceBranch,
+		TargetBranch: target,
+		SourceHead:   fetch.SourceHead,
+		TargetHead:   fetch.TargetHead,
+		RebasedHead:  rebasedHead,
+	}
+	state := fmt.Sprintf("source=%s@%s;target=%s@%s", in.SourceBranch, fetch.SourceHead, target, fetch.TargetHead)
+	return deps.Ledger.Stage(sessionID, in.Project, op, payload, deps.Effective.Revision, state)
+}
+
 // ---- execute ----
 
 func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWriteInput) (*writeResult, error) {
@@ -326,6 +375,19 @@ func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWr
 			return nil, userErr("discussion", in.Project, err)
 		}
 		state = fmt.Sprintf("mr_iid=%d;discussion=%s;resolved=%v", p.MRIID, p.DiscussionID, d.ResolvedState())
+	case approval.OpRebasePublish:
+		var p rebasePublishPayload
+		if err := decodePayload(in.Payload, &p); err != nil {
+			return nil, err
+		}
+		if deps.Git == nil {
+			return nil, fmt.Errorf("no git workspace configured: rebase requires a managed workspace (qualified launch profile)")
+		}
+		fetch, err := deps.Git.Fetch(ctx, p.SourceBranch, p.TargetBranch)
+		if err != nil {
+			return nil, err
+		}
+		state = fmt.Sprintf("source=%s@%s;target=%s@%s", p.SourceBranch, fetch.SourceHead, p.TargetBranch, fetch.TargetHead)
 	default:
 		return nil, fmt.Errorf("unknown operation %q", in.Operation)
 	}
@@ -394,6 +456,19 @@ func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWr
 			return nil, writeFailed(op, err)
 		}
 		return &writeResult{Operation: string(op), MRIID: p.MRIID, DiscussionID: d.ID, Resolved: d.ResolvedState()}, nil
+	case approval.OpRebasePublish:
+		var p rebasePublishPayload
+		_ = decodePayload(in.Payload, &p)
+		// Re-rebase from the re-checked heads and publish with the lease on
+		// the approved source head (feature-branch publication).
+		head, err := deps.Git.Rebase(ctx, p.SourceBranch, p.TargetBranch)
+		if err != nil {
+			return nil, writeFailed(op, err)
+		}
+		if err := deps.Git.PushLease(ctx, p.SourceBranch, p.SourceHead, "gitlab-mcp-rebase-work"); err != nil {
+			return nil, writeFailed(op, err)
+		}
+		return &writeResult{Operation: string(op), Branch: p.SourceBranch, Head: head}, nil
 	}
 	return nil, fmt.Errorf("unknown operation %q", in.Operation)
 }
@@ -412,6 +487,8 @@ type writeResult struct {
 	WebURL       string `json:"web_url,omitempty"`
 	Notes        int    `json:"notes,omitempty"`
 	Resolved     bool   `json:"resolved,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	Head         string `json:"head,omitempty"`
 }
 
 func decodePayload(m map[string]any, out any) error {

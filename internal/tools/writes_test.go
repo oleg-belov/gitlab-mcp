@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
 	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -19,7 +23,7 @@ gitlab:
   origin: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
 defaults:
-  permittedOperations: [read, comment, create_mr]
+  permittedOperations: [read, comment, write_branch, create_mr]
   requiredApprovals: 1
 projects:
   - id: platform/sandbox
@@ -517,4 +521,189 @@ func TestWriteOpsRequirePolicyPermission(t *testing.T) {
 func registerWithLedger(s *mcp.Server, deps Deps) {
 	Register(s, deps)
 	RegisterWrites(s, deps)
+}
+
+// rebaseHarness wires the fake GitLab (capability checks only) with a real
+// local git remote + managed workspace for the rebase publish flow.
+func rebaseHarness(t *testing.T) (*writeFake, *harness, *approval.Store, string) {
+	t.Helper()
+	w := newWriteFake()
+	h := newHarness(t, &w.fakeGitLab, w.handler(), writesPolicy)
+
+	store, err := approval.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.deps.Ledger = store
+
+	// Local bare remote acting as GitLab with main + feature branches.
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	runGit(t, "", "git", "init", "-q", "--bare", "-b", "main", bare)
+	seed := filepath.Join(t.TempDir(), "seed")
+	runGit(t, "", "git", "init", "-q", "-b", "main", seed)
+	runGit(t, seed, "git", "config", "user.email", "t@invalid")
+	runGit(t, seed, "git", "config", "user.name", "t")
+	runGit(t, seed, "git", "commit", "--allow-empty", "-q", "-m", "base")
+	runGit(t, seed, "git", "remote", "add", "origin", bare)
+	runGit(t, seed, "git", "push", "-q", "origin", "main")
+	runGit(t, seed, "git", "checkout", "-q", "-b", "feature")
+	runGit(t, seed, "git", "commit", "--allow-empty", "-q", "-m", "feature work")
+	runGit(t, seed, "git", "push", "-q", "origin", "feature")
+	runGit(t, seed, "git", "checkout", "-q", "main")
+	runGit(t, seed, "git", "commit", "--allow-empty", "-q", "-m", "main advanced")
+	runGit(t, seed, "git", "push", "-q", "origin", "main")
+
+	ws, err := gitwork.NewWorkspace(filepath.Join(t.TempDir(), "workspace"), gitwork.Remote{
+		URL:               bare,
+		TokenEnv:          "GITLAB_MCP_TOKEN",
+		AllowFileProtocol: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.deps.Git = ws
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "gitlab-mcp-test", Version: "test"}, nil)
+	registerWithLedger(server, h.deps)
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = server.Run(context.Background(), st) }()
+	mc := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil)
+	session, err := mc.Connect(context.Background(), ct, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	h.client = session
+	return w, h, store, bare
+}
+
+func runGit(t *testing.T, dir, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...) //nolint:gosec // test helper
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %s: %v: %s", name, strings.Join(args, " "), err, out)
+	}
+	return strings.TrimRight(string(out), "\n")
+}
+
+func bareRef(t *testing.T, bare, ref string) string {
+	t.Helper()
+	return runGit(t, bare, "git", "rev-parse", ref)
+}
+
+// TestApprovedRebasePublishFlow: the rebased branch lands on the approved
+// source head's branch, exactly once, after operator approval.
+func TestApprovedRebasePublishFlow(t *testing.T) {
+	_, h, store, bare := rebaseHarness(t)
+
+	preview := callOn(t, h.client, "stage_rebase_publish", map[string]any{
+		"project": "platform/sandbox", "source_branch": "feature",
+	})
+	p := preview["payload"].(map[string]any)
+	if p["source_branch"] != "feature" || p["target_branch"] != "main" {
+		t.Fatalf("rebase preview wrong: %v", preview)
+	}
+	approvedSource := p["source_head"].(string)
+	rebased := p["rebased_head"].(string)
+	if approvedSource == rebased {
+		t.Fatal("rebased head must differ from source head")
+	}
+
+	reqID := preview["request_id"].(string)
+	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
+		t.Fatal(err)
+	}
+	out := callOn(t, h.client, "execute_write", map[string]any{
+		"request_id": reqID, "project": "platform/sandbox",
+		"operation": "rebase_publish", "payload": p,
+	})
+	if out["branch"] != "feature" || out["head"] == nil {
+		t.Fatalf("publish result incomplete: %v", out)
+	}
+	if got := bareRef(t, bare, "refs/heads/feature"); got != out["head"].(string) {
+		t.Fatalf("remote feature head %s != published %s", got, out["head"])
+	}
+	// The published history carries both target and source commits.
+	log := runGit(t, bare, "git", "log", "--format=%s", "feature")
+	for _, want := range []string{"main advanced", "feature work"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("published history missing %q: %s", want, log)
+		}
+	}
+}
+
+// TestRebasePublishCompetingUpdate: the source branch moves after approval;
+// execution must fail with zero publication.
+func TestRebasePublishCompetingUpdate(t *testing.T) {
+	_, h, store, bare := rebaseHarness(t)
+
+	preview := callOn(t, h.client, "stage_rebase_publish", map[string]any{
+		"project": "platform/sandbox", "source_branch": "feature",
+	})
+	reqID := preview["request_id"].(string)
+	p := preview["payload"].(map[string]any)
+	if err := store.Approve(reqID, "operator-a", h.deps.Effective.Revision); err != nil {
+		t.Fatal(err)
+	}
+
+	// Competing push advances feature beyond the approved head.
+	seed := filepath.Join(t.TempDir(), "compete")
+	runGit(t, "", "git", "clone", "-q", bare, seed)
+	runGit(t, seed, "git", "config", "user.email", "t@invalid")
+	runGit(t, seed, "git", "config", "user.name", "t")
+	runGit(t, seed, "git", "checkout", "-q", "-b", "feature", "origin/feature")
+	runGit(t, seed, "git", "commit", "--allow-empty", "-q", "-m", "competing commit")
+	runGit(t, seed, "git", "push", "-q", "origin", "feature")
+
+	msg := callErrOn(t, h.client, "execute_write", map[string]any{
+		"request_id": reqID, "project": "platform/sandbox",
+		"operation": "rebase_publish", "payload": p,
+	})
+	if !strings.Contains(msg, "state changed") && !strings.Contains(msg, "lease failed") {
+		t.Fatalf("competing update must fail the publish: %q", msg)
+	}
+	// The remote tip must still be the competing commit: the rebased publish
+	// must not have landed on top.
+	tip := runGit(t, bare, "git", "log", "--format=%s", "-1", "feature")
+	if tip != "competing commit" {
+		t.Fatalf("publish landed despite the stale approval; remote tip = %q", tip)
+	}
+}
+
+// TestRebaseConflictRefusesToStage: conflicting rebase surfaces at staging;
+// nothing is staged or written.
+func TestRebaseConflictRefusesToStage(t *testing.T) {
+	_, h, _, bare := rebaseHarness(t)
+
+	// Make feature conflict with main's tip.
+	seed := filepath.Join(t.TempDir(), "conflict")
+	runGit(t, "", "git", "clone", "-q", bare, seed)
+	runGit(t, seed, "git", "config", "user.email", "t@invalid")
+	runGit(t, seed, "git", "config", "user.name", "t")
+	runGit(t, seed, "git", "checkout", "-q", "-b", "feature", "origin/feature")
+	if err := osWriteFile(filepath.Join(seed, "shared.txt"), "feature side\n"); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, seed, "git", "add", "-A")
+	runGit(t, seed, "git", "commit", "-q", "-m", "feature touches shared")
+	runGit(t, seed, "git", "push", "-q", "origin", "feature")
+	runGit(t, seed, "git", "checkout", "-q", "main")
+	if err := osWriteFile(filepath.Join(seed, "shared.txt"), "main side\n"); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, seed, "git", "add", "-A")
+	runGit(t, seed, "git", "commit", "-q", "-m", "main touches shared")
+	runGit(t, seed, "git", "push", "-q", "origin", "main")
+
+	msg := callErrOn(t, h.client, "stage_rebase_publish", map[string]any{
+		"project": "platform/sandbox", "source_branch": "feature",
+	})
+	if !strings.Contains(msg, "conflict") {
+		t.Fatalf("conflict must surface at staging: %q", msg)
+	}
+}
+
+func osWriteFile(path, content string) error {
+	return os.WriteFile(path, []byte(content), 0o600)
 }
