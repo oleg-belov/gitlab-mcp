@@ -140,11 +140,21 @@ func (s *Store) save() error {
 
 func (s *Store) path() string { return filepath.Join(s.dir, "approvals.json") }
 
-// PayloadDigest canonicalizes a payload for binding.
+// PayloadDigest canonicalizes a payload for binding: values are round-tripped
+// through JSON into a generic form so struct-serialized and client-presented
+// maps produce identical digests (map keys are sorted by encoding/json).
 func PayloadDigest(payload any) (string, error) {
 	buf, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("approval: payload: %w", err)
+	}
+	var norm any
+	if err := json.Unmarshal(buf, &norm); err != nil {
+		return "", fmt.Errorf("approval: payload normalize: %w", err)
+	}
+	buf, err = json.Marshal(norm)
+	if err != nil {
+		return "", fmt.Errorf("approval: payload canonicalize: %w", err)
 	}
 	sum := sha256.Sum256(buf)
 	return hex.EncodeToString(sum[:]), nil

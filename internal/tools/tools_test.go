@@ -284,10 +284,10 @@ type harness struct {
 	deps   Deps
 }
 
-func newHarness(t *testing.T, fake *fakeGitLab, policy string) *harness {
+func newHarness(t *testing.T, fake *fakeGitLab, handler http.Handler, policy string) *harness {
 	t.Helper()
 	fake.t = t
-	srv := httptest.NewTLSServer(fake.handler())
+	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
 
 	ca := pemOf(srv)
@@ -372,7 +372,7 @@ func newDefaultHarness(t *testing.T) *harness {
 			},
 		},
 	}
-	return newHarness(t, f, toolsPolicy)
+	return newHarness(t, f, f.handler(), toolsPolicy)
 }
 
 func call(t *testing.T, h *harness, name string, args map[string]any) map[string]any {

@@ -8,6 +8,7 @@
 package gitlab
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -183,6 +184,34 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp, apiError(method, path, resp)
+	}
+	if out != nil {
+		dec := json.NewDecoder(io.LimitReader(resp.Body, MaxResponseBytes))
+		if err := dec.Decode(out); err != nil {
+			return resp, fmt.Errorf("gitlab client: %s %s: decode response: %w", method, path, err)
+		}
+	}
+	return resp, nil
+}
+
+// doJSON performs one authenticated request with a JSON body.
+func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, out any) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.apiURL(path, nil), bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("gitlab client: build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "gitlab-mcp")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("gitlab client: %s %s: %s", method, path, sanitize(err.Error()))
+	}
+	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp, apiError(method, path, resp)
 	}

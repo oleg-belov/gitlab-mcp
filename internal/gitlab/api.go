@@ -3,6 +3,7 @@ package gitlab
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -278,6 +279,132 @@ func (c *Client) MRVersionDiff(ctx context.Context, project string, iid, version
 	path := fmt.Sprintf("/projects/%s/merge_requests/%d/versions/%d",
 		url.PathEscape(project), iid, versionID)
 	if _, err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateMRInput is the payload for MR creation.
+type CreateMRInput struct {
+	SourceBranch       string `json:"source_branch"`
+	TargetBranch       string `json:"target_branch"`
+	Title              string `json:"title"`
+	Description        string `json:"description"`
+	RemoveSourceBranch bool   `json:"remove_source_branch,omitempty"`
+}
+
+// CreateMR creates a merge request.
+func (c *Client) CreateMR(ctx context.Context, project string, in CreateMRInput) (*MergeRequest, error) {
+	var out MergeRequest
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("gitlab client: encode create MR: %w", err)
+	}
+	path := "/projects/" + url.PathEscape(project) + "/merge_requests"
+	if _, err := c.doJSON(ctx, http.MethodPost, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateMR edits MR title and/or description (nil leaves the field as is).
+func (c *Client) UpdateMR(ctx context.Context, project string, iid int, title, description *string) (*MergeRequest, error) {
+	var out MergeRequest
+	payload := map[string]any{}
+	if title != nil {
+		payload["title"] = *title
+	}
+	if description != nil {
+		payload["description"] = *description
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d", url.PathEscape(project), iid)
+	if _, err := c.doJSON(ctx, http.MethodPut, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DiscussionPosition anchors a note to the reviewed diff version.
+type DiscussionPosition struct {
+	BaseSha  string `json:"base_sha"`
+	StartSha string `json:"start_sha"`
+	HeadSha  string `json:"head_sha"`
+	NewPath  string `json:"new_path"`
+	OldPath  string `json:"old_path,omitempty"`
+	NewLine  *int   `json:"new_line,omitempty"`
+	OldLine  *int   `json:"old_line,omitempty"`
+}
+
+// CreateDiscussion opens an MR discussion, optionally anchored to a diff
+// version and file/line side.
+func (c *Client) CreateDiscussion(ctx context.Context, project string, iid int, body string, pos *DiscussionPosition) (*Discussion, error) {
+	var out Discussion
+	payload := map[string]any{"body": body}
+	if pos != nil {
+		payload["position"] = pos
+	}
+	enc, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions", url.PathEscape(project), iid)
+	if _, err := c.doJSON(ctx, http.MethodPost, path, enc, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AddDiscussionNote replies to an existing discussion.
+func (c *Client) AddDiscussionNote(ctx context.Context, project string, iid int, discussionID, body string) (*Discussion, error) {
+	var out Discussion
+	enc, err := json.Marshal(map[string]any{"body": body})
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s/notes",
+		url.PathEscape(project), iid, url.PathEscape(discussionID))
+	if _, err := c.doJSON(ctx, http.MethodPost, path, enc, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Discussion fetches one discussion by id.
+func (c *Client) Discussion(ctx context.Context, project string, iid int, discussionID string) (*Discussion, error) {
+	var out Discussion
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s",
+		url.PathEscape(project), iid, url.PathEscape(discussionID))
+	if _, err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResolvedState reports the resolution of the discussion's resolvable note
+// (false when the thread has none).
+func (d *Discussion) ResolvedState() bool {
+	for _, n := range d.Notes {
+		if n.Resolvable {
+			return n.Resolved
+		}
+	}
+	return false
+}
+
+// ResolveDiscussion sets or clears the resolved flag on a discussion.
+func (c *Client) ResolveDiscussion(ctx context.Context, project string, iid int, discussionID string, resolve bool) (*Discussion, error) {
+	var out Discussion
+	enc, err := json.Marshal(map[string]any{"resolved": resolve})
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("/projects/%s/merge_requests/%d/discussions/%s",
+		url.PathEscape(project), iid, url.PathEscape(discussionID))
+	if _, err := c.doJSON(ctx, http.MethodPut, path, enc, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

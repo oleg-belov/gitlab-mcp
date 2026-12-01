@@ -180,7 +180,7 @@ func TestUnreadableProjectDistinguishable(t *testing.T) {
 		projects: map[string]int{}, // project lookup denied
 		branches: map[string]fakeBranch{},
 	}
-	h := newHarness(t, f, toolsPolicy)
+	h := newHarness(t, f, f.handler(), toolsPolicy)
 	msg := callErr(t, h, "get_branch", map[string]any{"project": "platform/sandbox", "branch": "main"})
 	if !strings.Contains(msg, "cannot verify project access") {
 		t.Fatalf("unreadable project not distinguishable: %q", msg)
@@ -201,7 +201,7 @@ func TestTruncationReportedOnLargeDiff(t *testing.T) {
 			}},
 		},
 	}
-	h := newHarness(t, f, toolsPolicy)
+	h := newHarness(t, f, f.handler(), toolsPolicy)
 	out := call(t, h, "compare", map[string]any{"project": "platform/sandbox", "from": "feature"})
 	if out["truncated"] != true {
 		t.Fatalf("truncation not reported: %v", out)

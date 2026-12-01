@@ -66,6 +66,7 @@ func main() {
 	}
 
 	configPath := flag.String("config", "", "path to the organization policy file")
+	approvalStore := flag.String("approval-store", "", "directory for the operator approval ledger; enables write tools (qualified Docker launch profile only)")
 	showVersion := flag.Bool("version", false, "print the version to stdout and exit")
 	flag.Parse()
 
@@ -77,13 +78,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, *configPath); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *configPath, *approvalStore); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("gitlab-mcp exited with error", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, configPath string) error {
+func run(ctx context.Context, configPath, approvalStore string) error {
 	server := newServer(version())
 
 	if configPath != "" {
@@ -94,6 +95,18 @@ func run(ctx context.Context, configPath string) error {
 		tools.Register(server, deps)
 		slog.Info("review-read tools registered",
 			"projects", len(deps.Effective.Projects), "revision", deps.Effective.Revision)
+
+		if approvalStore != "" {
+			ledger, err := approval.Open(approvalStore)
+			if err != nil {
+				return err
+			}
+			deps.Ledger = ledger
+			tools.RegisterWrites(server, deps)
+			slog.Info("write tools registered (operator-approved writes)", "store", approvalStore)
+		} else {
+			slog.Info("no approval store configured; server stays read-only")
+		}
 	} else {
 		slog.Info("no organization policy configured; running with defaults and no tools")
 	}
