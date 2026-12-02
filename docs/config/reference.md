@@ -17,7 +17,7 @@ from the [organization gateway](../runbooks/shared-http.md).
 | `gitlab.tokenEnv` | Environment variable name (`A-Z0-9_`). Required for `serve` with a policy. In shared HTTPS mode, an omitted name or empty variable selects the gateway-provided user credential per request. Leave it unset for [local Keychain approval](../runbooks/local-review.md). |
 | `defaults.integrationBranch` | Default work target, `main` when unset |
 | `defaults.permittedOperations` | Organization baseline; one of `read`, `comment`, `write_branch`, `create_mr` |
-| `defaults.requiredApprovals` | Minimum human approvals for writes (approval floor). Must be `1` or unset: the approval channel cannot yet authenticate distinct approvers, so higher counts are rejected at validation (GLM-10). |
+| `defaults.requiredApprovals` | Minimum human approvals for writes (approval floor). Use `1`, `0`, or leave unset. `0` is equivalent to leaving the floor unset. Validation rejects negative counts and counts above `1` (GLM-10). |
 | `workflow.reviewPrompt` | Optional organization review-workflow document reference (GLM-13) |
 | `projects[].id` | GitLab project path (`group/project`) — the allowlist |
 | `projects[].targets.default` | Project work target (defaults to the integration branch) |

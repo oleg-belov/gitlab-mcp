@@ -232,6 +232,16 @@ projects: [{id: "a/b"}, {id: "a/b"}]
 			wantErr: "duplicate project",
 		},
 		{
+			name: "negative approval floor",
+			yaml: `
+schemaVersion: 1
+gitlab: {origin: "https://g.internal", tokenEnv: T}
+defaults: {requiredApprovals: -1}
+projects: [{id: "a/b"}]
+`,
+			wantErr: "defaults.requiredApprovals must be >= 0",
+		},
+		{
 			name: "approval floor above 1",
 			yaml: `
 schemaVersion: 1

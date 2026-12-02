@@ -191,6 +191,9 @@ func validate(f *File) error {
 	if err := validateGitlab(&f.Gitlab); err != nil {
 		return err
 	}
+	if f.Defaults.RequiredApprovals < 0 {
+		return fmt.Errorf("config: defaults.requiredApprovals must be >= 0")
+	}
 	// Fail closed on approval counts the channel cannot honor: the ledger
 	// records a single operator confirmation and cannot yet authenticate
 	// distinct approvers, so a configured count above 1 would display an

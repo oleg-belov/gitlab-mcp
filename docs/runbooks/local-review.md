@@ -53,7 +53,8 @@ item name, and login Keychain path. The examples use the `desktop-linux`
 Docker context. [Codex MCP configuration](https://developers.openai.com/codex/mcp)
 
 Open a new MCP session and choose **Allow Once** when macOS asks for
-Keychain access. Ask the client to call `list_branches` on the configured
+Keychain access. Startup waits at most three minutes for the credential.
+Ask the client to call `list_branches` on the configured
 project. For a private or internal project where GitLab omits membership
 levels, startup can verify access with a one-branch read.
 
@@ -124,3 +125,9 @@ Choosing **Deny** in a fresh session prevented the MCP handshake.
 validated from read-only mounts. Compose relayed the MCP handshake and both
 example services refused startup without an approved credential. The Linux
 publishing fixture exercised an approved first push and MR creation.
+
+2026-12-02 · The Compose review and publishing services exited at the
+three-minute credential deadline with stdin still open, including an
+incomplete credential frame. Both services preserved the buffered MCP startup
+message, completed a read against a TLS fixture, and exited at a shortened
+session deadline.

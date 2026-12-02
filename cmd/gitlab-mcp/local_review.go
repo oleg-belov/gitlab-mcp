@@ -84,19 +84,16 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 	// The Mac launcher writes an approved Keychain value before relaying
 	// stdio. Reuse the same reader so any buffered MCP bytes are preserved.
 	wait, stopWaiting := context.WithTimeout(ctx, localApprovalWait)
-	stopClosing := context.AfterFunc(wait, func() { _ = os.Stdin.Close() })
 	input := bufio.NewReaderSize(os.Stdin, maxLocalTokenBytes+1)
-	token, err := readLocalReviewToken(input)
-	stopped := stopClosing()
-	waitErr := wait.Err()
+	token, err := awaitLocalReviewToken(wait, input)
 	stopWaiting()
-	if !stopped || waitErr != nil {
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("timed out waiting for a local review credential")
-	}
-	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("timed out waiting for a local review credential")
+		}
 		return err
 	}
 
@@ -153,6 +150,33 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 		return nil
 	}
 	return err
+}
+
+// A read on inherited stdin can stay blocked after another goroutine closes
+// the descriptor. Let the launcher return on cancellation so process exit
+// releases stdin and the pending read even when Docker keeps the pipe open.
+func awaitLocalReviewToken(ctx context.Context, input *bufio.Reader) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	type result struct {
+		token string
+		err   error
+	}
+	ready := make(chan result, 1)
+	go func() {
+		token, err := readLocalReviewToken(input)
+		ready <- result{token: token, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case got := <-ready:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return got.token, got.err
+	}
 }
 
 func readLocalReviewToken(input *bufio.Reader) (string, error) {
