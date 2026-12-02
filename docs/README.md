@@ -20,6 +20,8 @@ policy. Start here; every canonical record is reachable from this map.
 | Configure organization policy | [Configuration reference](config/reference.md) + [examples](../examples/config/) |
 | Deploy binary or container | [Packaging and deployment](packaging.md) |
 | Share the read-only MCP backend across users | [Organization gateway runbook](runbooks/shared-http.md) |
+| Review or publish a patch from macOS | [Local Keychain approval runbook](runbooks/local-review.md) |
+| Try MCP tool arguments in a sandbox | [Publish a patch through MCP](../examples/workflow/local-publish.md) |
 | Follow the coding rules | [Coding standards](coding-standards.md) |
 | Use the Go development or review skills | [Project skills](../AGENTS.md#project-skills) |
 | Contribute | [CONTRIBUTING.md](../CONTRIBUTING.md) |

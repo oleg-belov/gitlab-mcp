@@ -19,6 +19,7 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 | [M2 · Approved contributor workflow](#m2--approved-contributor-workflow) | GLM-10–14 | A maintainer uses the qualified Docker profile to fetch, rebase and publish an updated branch already on GitLab, then exercises approved MR and discussion writes. A second organization profile changes the workflow using configuration alone. Denied, expired and stale writes leave GitLab unchanged. |
 | [Follow-on · Publish local commits](#follow-on--publish-local-commits) | GLM-17 | An operator hands off a specific local commit through a qualified, scoped import and approves its first push to an allowed feature branch. |
 | [Follow-on · Shared HTTPS review](#follow-on--shared-https-review) | GLM-18 | A qualified organization gateway exposes read tools using a server token or authenticated user delegation. |
+| [Follow-on · Local Keychain approval](#follow-on--local-keychain-approval) | GLM-19 | A local MCP client reviews one GitLab project after native Keychain confirmation. |
 
 ## M0 · Public project foundation
 
@@ -153,6 +154,18 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 
 - **Work.** Document installation, read-only CLI and qualified Docker startup, organization policy onboarding and rollback, token rotation, CA and egress configuration, approval and audit troubleshooting, GitLab branch handoff and rebase conflict recovery, and release and rollback under `docs/runbooks/`. Include commands, expected results, recovery steps and last verified environment. Build versioned artifacts and checksums for the supported platforms. Reconcile arc42, the C4 views and the backlog with the exercised release profile.
 - **Acceptance.** A second operator follows the runbooks on a clean supported host, validates and applies an alternate organization policy and rolls it back. Record both artifact versions, policy revisions, client and GitLab versions, role and scope profiles, actual network enforcement, write and denial results, and remaining gaps. Report fixture, live GitLab and release-artifact checks separately. Public publishing and production enrollment require separate authorization.
+- **Evidence (2026-12-02).** Local CI, the Compose examples, and the Linux
+  first-push fixture passed. Trivy 0.76.0 reported seven high-severity package
+  findings in the development container. A test rebuild with refreshed Alpine
+  packages cleared the high and critical findings. Refresh and rescan the
+  actual release artifact before distributing a container. Hosted CI, live
+  write qualification, and a confirmed ownership and reporting route remain
+  open.
+- **Write qualification gap.** Verify that stored MR descriptions and comments
+  cannot trigger GitLab Quick Actions outside the approved operation. The
+  local patch tool rejects Quick Actions. The standard staged MR and
+  discussion workflows still need the same boundary check.
+  [GitLab Quick Actions](https://docs.gitlab.com/user/project/quick_actions/)
 
 ## Follow-on · Publish local commits
 
@@ -163,6 +176,18 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 - **Work.** Select a bounded operator-controlled handoff, such as a Git bundle produced from a named ref or a specifically mapped read-only repository input. Import the selected commit into the managed workspace. Apply the existing project, ref, approval and egress rules to the first push. Show the exact source commit and proposed remote branch in the approval preview and check that a branch created concurrently is not overwritten.
 - **Acceptance.** An operator imports a commit that exists only locally and publishes it to an allowed feature branch using the supported launch profile. The operator's repository remains unchanged. An invalid import, substituted commit, stale approval or concurrently created branch prevents publication.
 
+- **Evidence (2026-12-02).** The local publishing profile accepts a Git patch,
+  prepares the exact commit on the fetched target, and stages the branch and
+  merge request as one approved operation. A Linux Docker fixture exercised
+  the MCP tools, authenticated Git over HTTPS, an actual remote ref update,
+  and MR creation. An unapproved execution, an edited payload, and a replay
+  performed no additional writes. A competing branch was preserved, and a
+  description containing a GitLab quick action was refused during staging.
+  A live Codex CLI 0.163.0 session obtained the credential from macOS Keychain
+  and staged the patch against the current GitLab target. The preview expired
+  without operator approval, so live publication remains open.
+  [Operator runbook](../runbooks/local-review.md#publish-an-approved-patch)
+
 ## Follow-on · Shared HTTPS review
 
 ### GLM-18 · Serve shared HTTPS review with user credentials
@@ -172,6 +197,36 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 - **Work.** Serve the read-only MCP backend over mutually authenticated HTTPS. Allow a configured server GitLab token or use the authenticated caller's separate GitLab token from the organization gateway per request. Document gateway identity verification and credential handling. [ADR-0002](../arc42/adr/0002-shared-https-credentials.md)
 - **Acceptance.** A qualified gateway routes two authenticated users with different project permissions to the same backend. Reads reflect their respective GitLab permissions, missing credentials fail closed, and neither request enables write tools. Verify the gateway strips user-supplied credential headers and supplies credentials only from the configured user delegation flow.
 - **Evidence.** Local MCP client and HTTPS fixtures cover mutual TLS, a credential changed between requests, project denials, missing credentials, server-token precedence and read-only tool registration. The built CLI started with no server token and completed a mutual-TLS initialize exchange. Live gateway and GitLab qualification remains open. [Operator runbook](../runbooks/shared-http.md)
+
+## Follow-on · Local Keychain approval
+
+### GLM-19 · Approve one local read-only session
+
+**Owner** MCP integration maintainer. **Depends on** GLM-08 and GLM-16.
+
+- **Work.** Request native macOS Keychain approval and pass the credential over
+  a private input pipe to one Docker stdio connection. Verify project access
+  and keep the token in memory for that read-only session.
+  [ADR-0004](../arc42/adr/0004-local-keychain-read-approval.md)
+- **Acceptance.** A named client lists branches from the selected project
+  after Keychain confirmation. Denied approval never enables MCP. The
+  credential stays out of command arguments, environment, MCP payloads and
+  persistence. Expiry and disconnect end access.
+  [Operator runbook](../runbooks/local-review.md)
+- **Evidence (2026-12-01).** The built Docker image and Codex CLI 0.163.0
+  completed a branch read against an HTTPS fixture using a synthetic token
+  supplied through the launch pipe. Docker rejected an MCP frame without a
+  credential and closed a session at a shortened deadline.
+- **Evidence (2026-12-02).** Adding Project Read resolved the live GitLab
+  project's `403 insufficient_granular_scope`. With a token supplied by Keychain,
+  a Docker probe verified that GitLab accepted Project Read and Branch Read,
+  and that the project response supplied neither membership level. The local
+  profile accepts successful branch-read evidence for private or internal
+  projects in this case. Codex CLI 0.163.0 and Docker 29.6.2 completed a live
+  branch list after native Keychain approval. The response returned 200 branch
+  names and the capability report listed read as the only allowed operation.
+  Denying native Keychain access in a new connection stopped the server before
+  the required MCP handshake.
 
 ## Sources and handoff
 

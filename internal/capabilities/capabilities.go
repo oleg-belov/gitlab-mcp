@@ -7,7 +7,8 @@
 //  2. Verified identity (GitLab authentication)
 //  3. Token introspection evidence (scopes, expiry, revocation) when the
 //     GitLab deployment supports it
-//  4. The GitLab project role of the identity
+//  4. The GitLab project role of the identity or, for local review only,
+//     direct branch-read evidence from the configured non-public project
 //
 // When introspection is unavailable, reads stay available (subject to
 // successful GitLab authentication) and every write is disabled. When the
@@ -95,9 +96,10 @@ func (i *Identity) hasScope(op config.Operation) bool {
 
 // Gate derives and enforces capabilities at execution time.
 type Gate struct {
-	eff    *config.Effective
-	client *gitlab.Client
-	now    func() time.Time
+	eff         *config.Effective
+	client      *gitlab.Client
+	now         func() time.Time
+	localReview bool
 
 	mu    sync.Mutex
 	ident *Identity
@@ -105,8 +107,9 @@ type Gate struct {
 }
 
 type roleEvidence struct {
-	level int
-	at    time.Time
+	level      int
+	branchRead bool
+	at         time.Time
 }
 
 // NewGate creates the gate; evidence is verified lazily on first use.
@@ -117,6 +120,14 @@ func NewGate(eff *config.Effective, client *gitlab.Client) *Gate {
 		now:    time.Now,
 		roles:  map[string]roleEvidence{},
 	}
+}
+
+// NewLocalReviewGate allows only reads and accepts direct branch-read evidence
+// when GitLab omits membership levels for a non-public project.
+func NewLocalReviewGate(eff *config.Effective, client *gitlab.Client) *Gate {
+	g := NewGate(eff, client)
+	g.localReview = true
+	return g
 }
 
 // Decision is one action's availability with its reason, for operator
@@ -142,7 +153,7 @@ func (g *Gate) Authorize(ctx context.Context, projectID string, op config.Operat
 	if rules == nil {
 		return fmt.Errorf("project %q is not in the organization allowlist", projectID)
 	}
-	if !rules.Operations[op] {
+	if !rules.Operations[op] || (g.localReview && op != config.OpRead) {
 		return fmt.Errorf("operation %q is not permitted for project %q by policy", op, projectID)
 	}
 
@@ -157,15 +168,8 @@ func (g *Gate) Authorize(ctx context.Context, projectID string, op config.Operat
 		return fmt.Errorf("operation %q unavailable: token scope %v not granted (have: %v)",
 			op, scopeRequirement[op], ident.Introspection.Scopes)
 	}
-	level, err := g.projectLevel(ctx, projectID)
-	if err != nil {
-		return err
-	}
-	if level < roleFloor[op] {
-		return fmt.Errorf("operation %q unavailable: GitLab role level %d below required %d for project %q",
-			op, level, roleFloor[op], projectID)
-	}
-	return nil
+	_, err = g.checkProjectAccess(ctx, projectID, op)
+	return err
 }
 
 // Describe renders the operator-visible capability report for one project.
@@ -182,7 +186,7 @@ func (g *Gate) Describe(ctx context.Context, projectID string) (*Report, error) 
 	for _, op := range config.AllOperations {
 		d := Decision{Action: string(op)}
 		switch {
-		case !rules.Operations[op]:
+		case !rules.Operations[op] || (g.localReview && op != config.OpRead):
 			d.Reason = "not permitted by organization/project policy"
 		default:
 			d.Allowed = true
@@ -193,9 +197,11 @@ func (g *Gate) Describe(ctx context.Context, projectID string) (*Report, error) 
 			} else if ident.Introspection != nil && !ident.hasScope(op) {
 				d.Allowed = false
 				d.Reason = fmt.Sprintf("token scope %v not granted", scopeRequirement[op])
-			} else if level, err := g.projectLevel(ctx, projectID); err == nil && level < roleFloor[op] {
+			} else if branchRead, err := g.checkProjectAccess(ctx, projectID, op); err != nil {
 				d.Allowed = false
-				d.Reason = fmt.Sprintf("GitLab role level %d below required %d", level, roleFloor[op])
+				d.Reason = err.Error()
+			} else if branchRead {
+				d.Reason = "GitLab verified branch read access"
 			}
 		}
 		rep.Actions = append(rep.Actions, d)
@@ -279,33 +285,57 @@ func (g *Gate) verify(ctx context.Context) (*Identity, error) {
 	}, nil
 }
 
-// projectLevel returns the identity's effective access level on a project,
-// cached within the evidence TTL.
-func (g *Gate) projectLevel(ctx context.Context, projectID string) (int, error) {
+// checkProjectAccess reports whether direct branch-read evidence satisfied
+// the authorization check.
+func (g *Gate) checkProjectAccess(ctx context.Context, projectID string, op config.Operation) (bool, error) {
+	evidence, err := g.projectAccess(ctx, projectID)
+	if err != nil {
+		return false, err
+	}
+	if op == config.OpRead && evidence.branchRead {
+		return true, nil
+	}
+	if evidence.level < roleFloor[op] {
+		return false, fmt.Errorf("operation %q unavailable: GitLab role level %d below required %d for project %q",
+			op, evidence.level, roleFloor[op], projectID)
+	}
+	return false, nil
+}
+
+func (g *Gate) projectAccess(ctx context.Context, projectID string) (roleEvidence, error) {
 	g.mu.Lock()
 	if r, ok := g.roles[projectID]; ok && g.now().Sub(r.at) <= MaxEvidenceAge {
 		g.mu.Unlock()
-		return r.level, nil
+		return r, nil
 	}
 	g.mu.Unlock()
 
-	_, perms, err := g.client.Project(ctx, projectID)
+	project, perms, err := g.client.Project(ctx, projectID)
 	if err != nil {
-		return 0, fmt.Errorf("cannot verify project access for %q: %w", projectID, err)
+		return roleEvidence{}, fmt.Errorf("cannot verify project access for %q: %w", projectID, err)
 	}
-	level := 0
-	if perms.ProjectAccess != nil && perms.ProjectAccess.AccessLevel > level {
-		level = perms.ProjectAccess.AccessLevel
+	var evidence roleEvidence
+	var hasLevel bool
+	for _, access := range []*gitlab.Access{perms.ProjectAccess, perms.GroupAccess} {
+		if access != nil && access.AccessLevel != nil {
+			hasLevel = true
+			evidence.level = max(evidence.level, *access.AccessLevel)
+		}
 	}
-	if perms.GroupAccess != nil && perms.GroupAccess.AccessLevel > level {
-		level = perms.GroupAccess.AccessLevel
+	if g.localReview && !hasLevel &&
+		(project.Visibility == "private" || project.Visibility == "internal") {
+		if err := g.client.CheckBranchRead(ctx, projectID); err != nil {
+			return roleEvidence{}, fmt.Errorf("cannot verify branch read access for %q: %w", projectID, err)
+		}
+		evidence.branchRead = true
 	}
+	evidence.at = g.now()
 
 	g.mu.Lock()
 	if g.roles == nil {
 		g.roles = map[string]roleEvidence{}
 	}
-	g.roles[projectID] = roleEvidence{level: level, at: g.now()}
+	g.roles[projectID] = evidence
 	g.mu.Unlock()
-	return level, nil
+	return evidence, nil
 }

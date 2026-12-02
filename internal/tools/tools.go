@@ -32,11 +32,12 @@ const (
 
 // Deps carries the resolved collaborators.
 type Deps struct {
-	Effective *config.Effective
-	GitLab    *gitlab.Client
-	Gate      *capabilities.Gate
-	Ledger    *approval.Store    // nil keeps the server read-only (no write tools registered)
-	Git       *gitwork.Workspace // nil disables rebase tools (qualified launch profile only)
+	Effective    *config.Effective
+	GitLab       *gitlab.Client
+	Gate         *capabilities.Gate
+	Ledger       *approval.Store    // nil keeps the server read-only (no write tools registered)
+	Git          *gitwork.Workspace // nil disables rebase tools (qualified launch profile only)
+	LocalPublish bool               // the separate first-push workflow authorizes each preview
 }
 
 // Register adds all review-read tools and the MR template resource template.
@@ -521,6 +522,10 @@ func capabilitiesHandler(ctx context.Context, deps Deps, in branchInput) (*capab
 	}
 	for i := range report.Actions {
 		action := &report.Actions[i]
+		if deps.LocalPublish && (action.Action == string(config.OpWriteBranch) || action.Action == string(config.OpCreateMR)) {
+			action.Reason = "stage_local_patch verifies the proposed write before seeking operator approval"
+			continue
+		}
 		if action.Action != string(config.OpRead) && deps.Ledger == nil {
 			action.Allowed = false
 			action.Reason = "this launch profile serves read tools only"

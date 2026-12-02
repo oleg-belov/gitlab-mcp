@@ -44,6 +44,14 @@ func main() {
 		case "approve":
 			runApprove(os.Args[2:])
 			return
+		case "serve-local-review", "serve-local-publish":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if err := runLocalSession(ctx, os.Args[1], os.Args[2:]); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Error("gitlab-mcp local session exited with error", "err", err)
+				os.Exit(1)
+			}
+			return
 		case "serve-http":
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -311,6 +319,8 @@ func usage() {
                                                   writes; --enable-writes attests the qualified
                                                   launch profile (GLM-09; docs/runbooks/egress.md)
   gitlab-mcp serve-http --help                    shared read-only HTTPS MCP backend
+  gitlab-mcp serve-local-review --help            approved-credential pipe and read-only stdio session
+  gitlab-mcp serve-local-publish --help           approved-credential pipe and staged local publishing
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
   gitlab-mcp approve --store <dir> --id <req> --operator <name> --policy-revision <rev>
                                                   operator-only write approval (outside the agent)

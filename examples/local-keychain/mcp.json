@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "gitlab-local-review": {
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "exec /usr/local/bin/docker --context desktop-linux compose --env-file /dev/null -f \"$1\" run --rm -T --no-deps --interactive=true \"$2\" < <(/usr/bin/security find-generic-password -a \"$3\" -s \"$4\" -w \"$5\" && /bin/cat)",
+        "gitlab-mcp",
+        "/Users/operator/Library/Application Support/gitlab-mcp/sandbox/compose.yaml",
+        "review",
+        "operator",
+        "gitlab-mcp-review",
+        "/Users/operator/Library/Keychains/login.keychain-db"
+      ]
+    }
+  }
+}

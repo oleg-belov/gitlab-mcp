@@ -45,7 +45,9 @@ policy file that the preflight validation warns about.
 1. Agent-reachable surfaces (MCP tools) never receive approvals; approvals come
    only from the operator's own channel.
 2. Organization policy can narrow but never widen GitLab permissions.
-3. Unknown permission evidence disables writes; reads degrade but stay
-   authenticated.
+3. Standard writes require token scope and project role evidence. Local patch
+   publishing requires a successful GitLab push preflight, exact operator
+   approval, and GitLab authorization at execution.
 4. No credentials appear in logs, errors, tool output, images or build evidence.
-5. The standalone binary profile cannot write, regardless of credentials.
+5. Read-only profiles register only review tools. Write profiles require
+   explicit operator enablement and a separately controlled approval ledger.

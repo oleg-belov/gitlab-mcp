@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
+	"github.com/gitlab-mcp/gitlab-mcp/internal/tools"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	localApprovalWait  = 3 * time.Minute
+	localReviewTTL     = 15 * time.Minute
+	maxLocalTokenBytes = 1024
+)
+
+var localReviewToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
+func runLocalSession(ctx context.Context, mode string, args []string) error {
+	publish := mode == "serve-local-publish"
+	flags := flag.NewFlagSet(mode, flag.ContinueOnError)
+	configPath := flags.String("config", "", "policy for one project (required)")
+	var store, prefix, name, email string
+	var enableWrites bool
+	if publish {
+		flags.StringVar(&store, "approval-store", "", "operator-only approval ledger directory")
+		flags.StringVar(&prefix, "branch-prefix", "feature/", "required destination branch prefix")
+		flags.StringVar(&name, "author-name", "", "operator-configured Git author name")
+		flags.StringVar(&email, "author-email", "", "operator-configured Git author email")
+		flags.BoolVar(&enableWrites, "enable-writes", false, "enable the approved local publish workflow")
+	}
+	duration := flags.Duration("session-duration", localReviewTTL, "approved connection lifetime, at most 15m")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *configPath == "" || flags.NArg() != 0 {
+		return fmt.Errorf("%s requires --config", mode)
+	}
+	if *duration <= 0 || *duration > localReviewTTL {
+		return fmt.Errorf("%s --session-duration must be greater than zero and at most 15m", mode)
+	}
+	eff, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	if len(eff.Projects) != 1 || eff.File.Gitlab.TokenEnv != "" || !eff.Projects[0].Operations[config.OpRead] {
+		return fmt.Errorf("%s requires one readable project and an unset gitlab.tokenEnv", mode)
+	}
+	rules := eff.Projects[0]
+	if !publish && len(rules.Operations) != 1 {
+		return errors.New("serve-local-review requires a read-only policy")
+	}
+	if publish {
+		if !enableWrites || store == "" || name == "" || email == "" ||
+			!strings.HasSuffix(prefix, "/") || gitwork.ValidateRef(prefix+"probe") != nil {
+			return errors.New("serve-local-publish requires --enable-writes, an approval store, a valid branch prefix, and Git author identity")
+		}
+		if len(rules.Operations) != 3 || !rules.Operations[config.OpWriteBranch] ||
+			!rules.Operations[config.OpCreateMR] || rules.RequiredApprovals != 1 {
+			return errors.New("serve-local-publish requires read, write_branch and create_mr with one approval")
+		}
+		if !strings.Contains(rules.ID, "/") || eff.File.Gitlab.Proxy != "" || runtime.GOOS != "linux" {
+			return errors.New("serve-local-publish requires a project path, direct HTTPS, and the Linux Docker image")
+		}
+	}
+
+	// The Mac launcher writes an approved Keychain value before relaying
+	// stdio. Reuse the same reader so any buffered MCP bytes are preserved.
+	wait, stopWaiting := context.WithTimeout(ctx, localApprovalWait)
+	stopClosing := context.AfterFunc(wait, func() { _ = os.Stdin.Close() })
+	input := bufio.NewReaderSize(os.Stdin, maxLocalTokenBytes+1)
+	token, err := readLocalReviewToken(input)
+	stopped := stopClosing()
+	waitErr := wait.Err()
+	stopWaiting()
+	if !stopped || waitErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("timed out waiting for a local review credential")
+	}
+	if err != nil {
+		return err
+	}
+
+	session, end := context.WithTimeout(ctx, *duration)
+	defer end()
+	client, err := newGitLabClient(eff, token)
+	if err != nil {
+		return err
+	}
+	deps := tools.Deps{
+		Effective:    eff,
+		GitLab:       client,
+		Gate:         capabilities.NewLocalReviewGate(eff, client),
+		LocalPublish: publish,
+	}
+	project := eff.Projects[0].ID
+	check, cancel := context.WithTimeout(session, 12*time.Second)
+	err = deps.Gate.Authorize(check, project, config.OpRead)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("could not verify read access to %q: %w", project, err)
+	}
+
+	server := newServer(version())
+	tools.Register(server, deps)
+	tools.RegisterPrompts(server, deps)
+	if publish {
+		deps.Ledger, err = approval.Open(store)
+		if err != nil {
+			return err
+		}
+		root, err := os.MkdirTemp("", "gitlab-mcp-publish-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(root)
+		remote := strings.TrimRight(eff.File.Gitlab.Origin, "/") + eff.File.Gitlab.PathPrefix + "/" + project + ".git"
+		publisher, err := gitwork.NewLocalPublisher(session, root, remote, token, name, email, eff.File.Gitlab.CACertificate)
+		if err != nil {
+			return err
+		}
+		tools.RegisterLocalPublish(server, deps, publisher, prefix)
+	}
+	deadline, _ := session.Deadline()
+	slog.Info("local session started", "profile", mode, "project", project, "expires", deadline)
+	err = server.Run(session, &mcp.IOTransport{
+		Reader: struct {
+			io.Reader
+			io.Closer
+		}{input, os.Stdin},
+		Writer: nopCloseWriter{os.Stdout},
+	})
+	if session.Err() != nil && errors.Is(err, session.Err()) {
+		return nil
+	}
+	return err
+}
+
+func readLocalReviewToken(input *bufio.Reader) (string, error) {
+	line, err := input.ReadSlice('\n')
+	defer clear(line)
+	if err != nil || len(line) < 2 || len(line) > maxLocalTokenBytes+1 ||
+		!localReviewToken.Match(line[:len(line)-1]) {
+		return "", errors.New("expected an approved GitLab token on the local review input pipe")
+	}
+	return string(line[:len(line)-1]), nil
+}
+
+type nopCloseWriter struct{ io.Writer }
+
+func (nopCloseWriter) Close() error { return nil }

@@ -10,6 +10,26 @@ flowchart TB
         end
     end
 
+    subgraph approved["Keychain-approved local Docker profiles"]
+        keychain["macOS login Keychain [Data store]"]
+        localClient["MCP client [Application]"]
+        subgraph docker["Local review container"]
+            review["gitlab-mcp serve-local-review<br/>[Go process]"]
+        end
+        localClient -->|"Requests operator approval [macOS security command]"| keychain
+        keychain -->|"Supplies an approved credential [private stdin pipe]"| review
+        localClient -->|"Launches server [stdio MCP]"| review
+        subgraph publishDocker["Local publishing container"]
+            publish["gitlab-mcp serve-local-publish<br/>[Go process]"]
+        end
+        operator["Approval CLI [Operator process]"]
+        ledger["Approval ledger [Data store]"]
+        keychain -->|"Supplies an approved credential [private stdin pipe]"| publish
+        localClient -->|"Launches server [stdio MCP]"| publish
+        operator -->|"Approves one preview [local filesystem]"| ledger
+        publish -->|"Records and consumes approval [mounted filesystem]"| ledger
+    end
+
     subgraph shared["Shared HTTPS profile"]
         caller["MCP client [Application]"]
         gateway["Organization gateway<br/>[External application]"]
@@ -22,4 +42,6 @@ flowchart TB
 
     gitlab["Self-managed GitLab [External system]"]
     stdio -->|"GitLab REST [HTTPS]"| gitlab
+    review -->|"GitLab REST [HTTPS]"| gitlab
+    publish -->|"Git and GitLab REST [HTTPS]"| gitlab
     web -->|"GitLab REST [HTTPS]"| gitlab

@@ -14,7 +14,7 @@ from the [organization gateway](../runbooks/shared-http.md).
 | `gitlab.origin` | HTTPS origin of the self-managed GitLab, no query/fragment |
 | `gitlab.pathPrefix` | Optional deployment path prefix (starts with `/`, no trailing `/`) |
 | `gitlab.caCertificate` | Optional PEM bundle path for the internal CA |
-| `gitlab.tokenEnv` | Environment variable name (`A-Z0-9_`). Required at stdio startup. In shared HTTPS mode, an omitted name or empty variable selects the gateway-provided user credential per request. |
+| `gitlab.tokenEnv` | Environment variable name (`A-Z0-9_`). Required for `serve` with a policy. In shared HTTPS mode, an omitted name or empty variable selects the gateway-provided user credential per request. Leave it unset for [local Keychain approval](../runbooks/local-review.md). |
 | `defaults.integrationBranch` | Default work target, `main` when unset |
 | `defaults.permittedOperations` | Organization baseline; one of `read`, `comment`, `write_branch`, `create_mr` |
 | `defaults.requiredApprovals` | Minimum human approvals for writes (approval floor). Must be `1` or unset: the approval channel cannot yet authenticate distinct approvers, so higher counts are rejected at validation (GLM-10). |

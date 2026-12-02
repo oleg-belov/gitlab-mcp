@@ -150,7 +150,7 @@ type ProjectPermissions struct {
 
 // Access is a GitLab access level (10 Guest … 50 Owner).
 type Access struct {
-	AccessLevel int `json:"access_level"`
+	AccessLevel *int `json:"access_level"`
 }
 
 // PATSelf is the token introspection payload (GLM-07).
@@ -262,9 +262,26 @@ func (c *Client) RepoFile(ctx context.Context, project, ref, filePath string) (*
 // pagination limits.
 func (c *Client) ListBranches(ctx context.Context, project string) ([]Branch, bool, error) {
 	var out []Branch
-	path := "/projects/" + url.PathEscape(project) + "/repository/branches"
-	truncated, err := c.getPaged(ctx, http.MethodGet, path, nil, &out)
+	truncated, err := c.getPaged(ctx, http.MethodGet, branchesPath(project), nil, &out)
 	return out, truncated, err
+}
+
+// CheckBranchRead verifies that GitLab authorizes the branch list with a
+// single bounded request.
+func (c *Client) CheckBranchRead(ctx context.Context, project string) error {
+	var branches []Branch
+	resp, err := c.do(ctx, http.MethodGet, branchesPath(project), url.Values{"per_page": {"1"}}, &branches)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK || branches == nil {
+		return fmt.Errorf("gitlab client: expected a branch list for project %q", project)
+	}
+	return nil
+}
+
+func branchesPath(project string) string {
+	return "/projects/" + url.PathEscape(project) + "/repository/branches"
 }
 
 // MRVersionDetail is one diff version including its file diffs.

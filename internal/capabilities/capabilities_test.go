@@ -226,6 +226,72 @@ func TestPolicyStillNarrowing(t *testing.T) {
 	}
 }
 
+func TestLocalReviewBranchEvidence(t *testing.T) {
+	const project = "platform/sandbox"
+	for _, tc := range []struct {
+		name, visibility, permissions, branchBody string
+		branchStatus                              int
+		wantRead                                  bool
+	}{
+		{"authorized private branch read", "private", `{"project_access":null,"group_access":{}}`, `[]`, http.StatusOK, true},
+		{"authorized internal branch read", "internal", `{}`, `[]`, http.StatusOK, true},
+		{"GitLab denies branch read", "private", `{}`, `{}`, http.StatusForbidden, false},
+		{"invalid branch response", "private", `{}`, `null`, http.StatusOK, false},
+		{"public branches do not prove authentication", "public", `{}`, ``, 0, false},
+		{"unknown visibility", "", `{}`, ``, 0, false},
+		{"explicit role below minimum", "private", `{"project_access":{"access_level":0}}`, ``, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeGitLab{
+				intro: introOK([]string{"api"}, "", false),
+				project: func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.EscapedPath() {
+					case "/api/v4/projects/platform%2Fsandbox":
+						_, _ = w.Write([]byte(`{"visibility":"` + tc.visibility + `","permissions":` + tc.permissions + `}`))
+					case "/api/v4/projects/platform%2Fsandbox/repository/branches":
+						if tc.branchStatus == 0 || r.Method != http.MethodGet ||
+							r.URL.Query().Get("per_page") != "1" || r.Header.Get("Authorization") != "Bearer "+token {
+							t.Error("unexpected branch proof request")
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						w.WriteHeader(tc.branchStatus)
+						_, _ = w.Write([]byte(tc.branchBody))
+					default:
+						t.Error("request addressed the wrong project")
+						w.WriteHeader(http.StatusNotFound)
+					}
+				},
+			}
+			_, client := newFake(t, f)
+			eff := testPolicy(t)
+			ctx := context.Background()
+			if err := NewGate(eff, client).Authorize(ctx, project, config.OpRead); err == nil {
+				t.Fatal("the ordinary gate must still require a role")
+			}
+			gate := NewLocalReviewGate(eff, client)
+			if err := gate.Authorize(ctx, project, config.OpRead); (err == nil) != tc.wantRead {
+				t.Fatalf("read allowed = %t, want %t (error: %v)", err == nil, tc.wantRead, err)
+			}
+			if err := gate.Authorize(ctx, project, config.OpWriteBranch); err == nil {
+				t.Fatal("local review must deny writes")
+			}
+			if err := gate.Authorize(ctx, "other/project", config.OpRead); err == nil {
+				t.Fatal("local review must deny unlisted projects")
+			}
+			report, err := gate.Describe(ctx, project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range report.Actions {
+				if action.Allowed != (action.Action == string(config.OpRead) && tc.wantRead) {
+					t.Errorf("unexpected decision for %s: %+v", action.Action, action)
+				}
+			}
+		})
+	}
+}
+
 // TestStaleEvidenceTriggersReverification: evidence older than the TTL is
 // re-verified before an execution; a fresh denial takes effect.
 func TestStaleEvidenceTriggersReverification(t *testing.T) {

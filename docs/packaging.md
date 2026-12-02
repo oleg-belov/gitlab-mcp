@@ -24,9 +24,11 @@ still a deployment change.
 
 ## Registering with an MCP client
 
-Both launch paths consume the same operator configuration file (mounted or
-copied read-only), the token via environment variable named by
-`gitlab.tokenEnv`, and the internal CA bundle via `gitlab.caCertificate`.
+The standard `serve` launches below read the operator configuration file and
+the credential from the environment variable named by `gitlab.tokenEnv`.
+Set `gitlab.caCertificate` for an internal CA. The separate macOS Keychain
+profiles accept the credential over stdin and keep `gitlab.tokenEnv` unset.
+[Keychain and Compose setup](runbooks/local-review.md)
 
 ### Standalone binary (read-only profile)
 
@@ -64,6 +66,8 @@ approval and Docker launch controls remains open.
 
 ### Docker image
 
+Build the local tag used in these examples with `mise run docker-build`.
+
 ```sh
 docker run --rm -i \
   --read-only \
@@ -72,7 +76,7 @@ docker run --rm -i \
   -v /etc/gitlab-mcp/organization.yaml:/etc/gitlab-mcp/organization.yaml:ro \
   -v /etc/gitlab-mcp/internal-ca.pem:/etc/gitlab-mcp/internal-ca.pem:ro \
   -e GITLAB_MCP_TOKEN \
-  gitlab-mcp:1.0.0 serve --config /etc/gitlab-mcp/organization.yaml
+  gitlab-mcp:dev serve --config /etc/gitlab-mcp/organization.yaml
 ```
 
 The flags above are the *baseline* hardening. The **write-capable launch
@@ -91,7 +95,7 @@ docker run --rm -i \
   -v /var/lib/gitlab-mcp/approvals:/var/lib/gitlab-mcp/approvals \
   -v /var/lib/gitlab-mcp/workspace:/var/lib/gitlab-mcp/workspace \
   -e GITLAB_MCP_TOKEN \
-  gitlab-mcp:1.0.0 serve --config /etc/gitlab-mcp/organization.yaml \
+  gitlab-mcp:dev serve --config /etc/gitlab-mcp/organization.yaml \
     --approval-store /var/lib/gitlab-mcp/approvals \
     --enable-writes \
     --workspace-dir /var/lib/gitlab-mcp/workspace
@@ -111,7 +115,7 @@ claude mcp add gitlab -- \
   docker run --rm -i \
   -v /etc/gitlab-mcp/organization.yaml:/etc/gitlab-mcp/organization.yaml:ro \
   -e GITLAB_MCP_TOKEN \
-  gitlab-mcp:1.0.0 serve --config /etc/gitlab-mcp/organization.yaml
+  gitlab-mcp:dev serve --config /etc/gitlab-mcp/organization.yaml
 ```
 
 ## Preflight before connecting
@@ -126,6 +130,9 @@ invalidates outstanding approvals at restart.
 
 For a shared read-only HTTPS endpoint, use `serve-http` with the same image or
 binary and follow the [organization gateway runbook](runbooks/shared-http.md).
+For local Keychain sessions, use the
+[macOS Compose examples](runbooks/local-review.md) for review or approved patch
+publishing.
 
 ## Upgrade and rollback
 

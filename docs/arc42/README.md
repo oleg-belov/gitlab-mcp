@@ -321,6 +321,26 @@ flowchart TB
         end
     end
 
+    subgraph approved["Keychain-approved local Docker profiles"]
+        keychain["macOS login Keychain [Data store]"]
+        localClient["MCP client [Application]"]
+        subgraph docker["Local review container"]
+            review["gitlab-mcp serve-local-review<br/>[Go process]"]
+        end
+        localClient -->|"Requests operator approval [macOS security command]"| keychain
+        keychain -->|"Supplies an approved credential [private stdin pipe]"| review
+        localClient -->|"Launches server [stdio MCP]"| review
+        subgraph publishDocker["Local publishing container"]
+            publish["gitlab-mcp serve-local-publish<br/>[Go process]"]
+        end
+        operator["Approval CLI [Operator process]"]
+        ledger["Approval ledger [Data store]"]
+        keychain -->|"Supplies an approved credential [private stdin pipe]"| publish
+        localClient -->|"Launches server [stdio MCP]"| publish
+        operator -->|"Approves one preview [local filesystem]"| ledger
+        publish -->|"Records and consumes approval [mounted filesystem]"| ledger
+    end
+
     subgraph shared["Shared HTTPS profile"]
         caller["MCP client [Application]"]
         gateway["Organization gateway<br/>[External application]"]
@@ -333,6 +353,8 @@ flowchart TB
 
     gitlab["Self-managed GitLab [External system]"]
     stdio -->|"GitLab REST [HTTPS]"| gitlab
+    review -->|"GitLab REST [HTTPS]"| gitlab
+    publish -->|"Git and GitLab REST [HTTPS]"| gitlab
     web -->|"GitLab REST [HTTPS]"| gitlab
 ```
 
@@ -343,6 +365,8 @@ access to the private backend environment to the gateway path.
 | Profile | Runtime and state | Qualification |
 | --- | --- | --- |
 | Local stdio review | One Go process per launch, standalone or in Docker. Reads policy and a startup token, and writes protocol traffic to stdout. The normal review path uses no ledger or repository mount. | SDK and packaging smoke evidence exists. Live read qualification is tracked in [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
+| Keychain-approved local review | The Mac launch confirms access to a Keychain item and sends the credential to one Docker stdio process through a private pipe. Verified GitLab access for a single read-only project activates the connection for up to 15 minutes. The process keeps the credential in memory and exits on disconnect or expiry. | Live client and GitLab qualification is tracked in [GLM-19](../backlog/README.md#glm-19--approve-one-local-read-only-session). |
+| Keychain-approved local publishing | A separate Docker stdio process prepares a commit in a temporary bare workspace. The operator CLI records one approval in the mounted ledger before Git push and MR creation. | [GLM-17](../backlog/README.md#glm-17--import-an-operator-selected-local-commit-for-first-push) records fixture and live evidence. |
 | Shared HTTPS review | A private Go listener serving `/mcp`, plus an external gateway. The backend loads policy, certificates and an optional server token at startup. It uses stateless MCP. | Local mTLS fixtures and CLI initialization are recorded. Live gateway and GitLab acceptance remains open in [GLM-18](../backlog/README.md#glm-18--serve-shared-https-review-with-user-credentials). |
 | Contributor profile | Docker launch with restricted egress for the server and its Git children, an operator-owned ledger directory, and managed writable Git storage. The image carries native git; the process attaches the workspace only when launched with the double opt-in (`--approval-store` + `--enable-writes` plus `--workspace-dir`). | Local network isolation, component tests and MCP-level registration tests cover parts of the design. End-to-end rebase through the containerized entry point against real GitLab remains unexercised. Qualification remains under [GLM-09](../backlog/README.md#glm-09--verify-gitlab-only-runtime-egress), [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) and [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase). |
 
@@ -359,7 +383,16 @@ Artifact startup, mounts, rollback and environment checks live in
 Effective permissions depend on policy, token evidence, GitLab role and the
 operation. An introspection failure can leave an authorized review read
 available if the GitLab project and resource checks succeed. Writes need fresh
-scope evidence and sufficient project role. Discovery is separate from
+scope evidence and sufficient project role. The Keychain-approved local profile
+can verify read access with a one-branch request when a private or internal
+project response has no membership level. GitLab authorizes each subsequent
+resource request. The local publishing profile authorizes only the new-branch
+workflow. It checks the configured project and target, verifies access to
+GitLab's push service, and binds the prepared commit and MR to an operator
+approval. GitLab authorizes each write at execution.
+[Local publishing decision](adr/0005-local-publish-approval.md)
+
+Discovery is separate from
 authorization: appearing in a tool list does not guarantee that a particular
 project or operation will pass the gate.
 
@@ -413,7 +446,12 @@ for shared HTTPS review.
 [ADR-0003](adr/0003-write-enablement-and-approval-counts.md) attests write
 enablement, moves the image to an Alpine runtime with native git, and caps
 approval counts at 1 until the channel can authenticate distinct approvers.
+[ADR-0004](adr/0004-local-keychain-read-approval.md) binds Keychain approval
+to one local read-only stdio connection.
 The [ADR index](adr/README.md) records decision status.
+
+[ADR-0005](adr/0005-local-publish-approval.md) adds the separate opt-in local
+publishing profile and its approval boundary.
 
 ## 10. Quality Requirements
 
@@ -421,6 +459,7 @@ The [ADR index](adr/README.md) records decision status.
 | --- | --- | --- |
 | Review provenance | Given an MR with several diff versions, a reviewer can request a specific version and tie discussion anchors to the reviewed revision. An oversized result identifies truncation. | Local tool and SDK coverage. Real client and GitLab evidence is tracked in [GLM-08](../backlog/README.md#glm-08--deliver-review-reads-and-template-resources) and [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
 | Caller isolation | Two authenticated gateway callers with different GitLab access get results for their selected identities. A missing delegated token in delegated mode gives HTTP 403. Both tool lists are read-only. | Local mTLS and credential fixtures. End-to-end gateway isolation is a [GLM-18](../backlog/README.md#glm-18--serve-shared-https-review-with-user-credentials) acceptance criterion. |
+| Local read consent | The operator confirms Keychain access for one read-only stdio connection. The container ends access on disconnect or expiry. | [Local review runbook](../runbooks/local-review.md) records the exercise and remaining qualification. |
 | Destination control | A GitLab redirect is rejected. In the intended write runtime, an approved destination works and an unapproved destination fails from both the server and a native Git child. | REST fixtures and local Docker network shape evidence. Runtime with GitLab and native Git is open in [GLM-09](../backlog/README.md#glm-09--verify-gitlab-only-runtime-egress). |
 | Approval safety | A staged request can authorize at most one mutation attempt. Unapproved, expired, modified, stale and replayed requests stop before mutation. A lost response can be reconciled from GitLab. | Local fixtures include a race on a single store, a separate-process operator approval and concurrent two-handle staging. The real host still needs the end-to-end checks in [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) and [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
 | Safe publication | A rebase conflict stops staging. A changed input head requires a new preview. A competing source push is rejected by the lease. | Local native Git evidence covers conflict and lease rejection. Qualified Docker and GitLab paths remain open in [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase). |

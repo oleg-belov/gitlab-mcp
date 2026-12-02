@@ -1,0 +1,5 @@
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+projects:
+  - id: platform/sandbox

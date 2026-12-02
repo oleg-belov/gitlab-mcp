@@ -1,0 +1,9 @@
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+defaults:
+  integrationBranch: main
+  permittedOperations: [read, write_branch, create_mr]
+  requiredApprovals: 1
+projects:
+  - id: platform/sandbox

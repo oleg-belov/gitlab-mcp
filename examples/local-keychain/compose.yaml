@@ -1,0 +1,52 @@
+x-mcp: &mcp
+  image: gitlab-mcp:dev
+  pull_policy: never
+  network_mode: bridge
+  stdin_open: true
+  tty: false
+  read_only: true
+  user: "501:20"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  review:
+    <<: *mcp
+    volumes:
+      - type: bind
+        source: ./review.yaml
+        target: /profile/organization.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    command: [serve-local-review, --config, /profile/organization.yaml]
+
+  publish:
+    <<: *mcp
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=2g,mode=1777
+    volumes:
+      - type: bind
+        source: ./publish.yaml
+        target: /profile/organization.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./approvals
+        target: /approvals
+        bind:
+          create_host_path: false
+    command:
+      - serve-local-publish
+      - --config
+      - /profile/organization.yaml
+      - --enable-writes
+      - --approval-store
+      - /approvals
+      - --branch-prefix
+      - feature/
+      - --author-name
+      - Review Operator
+      - --author-email
+      - operator@example.internal

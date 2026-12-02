@@ -23,8 +23,9 @@ Choose `gitlab-mcp` when your team needs the MCP server to enforce these control
 - **Dedicated GitLab credentials.** The server calls GitLab's REST API, which
   accepts project and group access tokens. The built-in MCP endpoint accepts
   OAuth access tokens with the `mcp` scope or fine-grained personal access tokens
-  with MCP Execute permission. `gitlab-mcp` checks available token scope evidence
-  and project role, and blocks writes if token introspection is unavailable.
+  with MCP Execute permission. The standard `serve` write path requires token
+  scope and project role evidence. The Keychain publishing preview uses GitLab's
+  push service and MR authorization for its narrow workflow.
   [REST API authentication](https://docs.gitlab.com/api/rest/authentication/#personal-project-and-group-access-tokens) ·
   [Built-in MCP authentication](https://docs.gitlab.com/user/model_context_protocol/mcp_server/#authentication)
 - **Human approval for a specific write.** The server stages an MR, discussion,
@@ -43,10 +44,10 @@ where writes must follow this approval workflow.
 
 ## Status
 
-Work in progress. Standalone stdio is the read-only review profile. The staged
-write and rebase paths have local test evidence. Deployment with writes enabled
-awaits qualification of the human approval channel and network-restricted Docker
-profile. [Delivery gates](docs/backlog/README.md#delivery-gates) ·
+Work in progress. Start with read-only review. Staged writes, rebase, and local
+patch publishing are previews. Production writes await qualification of the
+operator approval channel and network-restricted Docker deployment.
+[Delivery gates](docs/backlog/README.md#delivery-gates) ·
 [First supported profile](docs/arc42/adr/0001-first-supported-profile.md)
 
 `serve-http` provides shared read-only access behind an authenticated organization
@@ -65,11 +66,16 @@ mise run build      # -> bin/gitlab-mcp
 mise run smoke      # MCP initialize handshake against the built binary
 ```
 
-Register with an MCP client (example, Claude Code CLI):
+Choose a launch example for your client.
 
-```sh
-claude mcp add gitlab -- bin/gitlab-mcp --config examples/config/organization.yaml
-```
+- **macOS and Docker Desktop.** Build with `mise run docker-build`, then use the
+  [Keychain setup](docs/runbooks/local-review.md) with the ready-to-copy
+  [project JSON](examples/local-keychain/mcp.json) or
+  [Codex TOML](examples/local-keychain/codex.toml).
+- **Standalone stdio or Docker.** Use the
+  [client and launch examples](docs/packaging.md#registering-with-an-mcp-client).
+- **Approved patch publishing.** Use a sandbox GitLab project to try the
+  [example MCP tool calls](examples/workflow/local-publish.md).
 
 The server speaks MCP over stdio; stdout is reserved for protocol traffic,
 diagnostics go to stderr. No GitLab credentials are needed to build, test or run
