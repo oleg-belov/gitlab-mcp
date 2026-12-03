@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,7 +30,12 @@ type fakeGitLab struct {
 	discs      []fakeDiscussion
 	files      map[string]fakeFile // "ref:path"
 	projects   map[string]int      // path → access level
+	apiCalls   atomic.Int64        // authenticated GitLab API requests served
 }
+
+// calls reports how many authenticated GitLab API requests the fake has
+// served, so denial paths can prove they never reached GitLab.
+func (f *fakeGitLab) calls() int64 { return f.apiCalls.Load() }
 
 type fakeBranch struct {
 	name      string
@@ -90,6 +96,7 @@ func (f *fakeGitLab) handler() http.Handler {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			f.apiCalls.Add(1)
 			next(w, r)
 		}
 	}

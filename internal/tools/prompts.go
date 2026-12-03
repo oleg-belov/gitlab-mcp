@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
 )
 
 // ReviewInstructions introduces the workflow to clients that select tools
@@ -63,8 +64,10 @@ func promptHandler(deps Deps, fn promptFunc) mcp.PromptHandler {
 		if project == "" {
 			return nil, fmt.Errorf("project argument is required")
 		}
-		if deps.Effective.ProjectRules(project) == nil {
-			return nil, fmt.Errorf("project %q is not in the organization allowlist", project)
+		// Prompts may fetch repository content (workflow.reviewPrompt), so a
+		// paused project (empty operations) must fail here like any read tool.
+		if err := deps.Gate.Authorize(ctx, project, config.OpRead); err != nil {
+			return nil, err
 		}
 		text, err := fn(ctx, deps, project, args)
 		if err != nil {
