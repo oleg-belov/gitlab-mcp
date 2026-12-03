@@ -102,13 +102,14 @@ v1 format.
 
 ```sh
 gitlab-mcp init --profile shared-review --gitlab-url https://gitlab.example.internal \
-  [--project platform/api] [--format yaml|json]     # starter policy on stdout
+  [--project platform/api]... [--format yaml|json]  # starter policy on stdout
 gitlab-mcp validate --config examples/config/organization.yaml [--format text|json]
 gitlab-mcp doctor --config examples/config/organization.yaml
 ```
 
-- **init** prints a minimal, valid starter policy to stdout. Without
-  `--project` the allowlist is empty, so there is no project access. No
+- **init** prints a minimal, valid starter policy to stdout. `--project` is
+  repeatable; without it the allowlist is empty, so there is no project
+  access. No
   files are written, no services start, no credentials are requested, and
   the output carries no secret values (the stdio profile names the token
   environment variable, never a token). Every generated file revalidates

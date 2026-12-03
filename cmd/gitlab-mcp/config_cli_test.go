@@ -13,7 +13,7 @@ import (
 // TestGenerateConfigSnapshot: the minimal local starter policy is exactly
 // this text — it is the operator's first contact with the schema.
 func TestGenerateConfigSnapshot(t *testing.T) {
-	got, err := generateConfig("local-review", "https://gitlab.example.internal", "platform/api", "yaml")
+	got, err := generateConfig("local-review", "https://gitlab.example.internal", []string{"platform/api"}, "yaml")
 	if err != nil {
 		t.Fatalf("generateConfig: %v", err)
 	}
@@ -39,9 +39,9 @@ policy:
 func TestGenerateConfigRevalidates(t *testing.T) {
 	for _, profile := range []config.Profile{config.ProfileStdio, config.ProfileLocalReview, config.ProfileSharedReview} {
 		for _, format := range []string{"yaml", "json"} {
-			for _, project := range []string{"", "platform/api"} {
-				t.Run(string(profile)+"/"+format+"/project="+project, func(t *testing.T) {
-					out, err := generateConfig(string(profile), "https://gitlab.example.internal", project, format)
+			for _, projects := range [][]string{nil, {"platform/api"}, {"platform/api", "platform/web"}} {
+				t.Run(string(profile)+"/"+format+"/projects="+strings.Join(projects, ","), func(t *testing.T) {
+					out, err := generateConfig(string(profile), "https://gitlab.example.internal", projects, format)
 					if err != nil {
 						t.Fatalf("generateConfig: %v", err)
 					}
@@ -55,17 +55,23 @@ func TestGenerateConfigRevalidates(t *testing.T) {
 					if eff.Profile != profile {
 						t.Fatalf("profile = %q, want %q", eff.Profile, profile)
 					}
-					if project == "" {
+					if len(projects) == 0 {
 						if len(eff.Projects) != 0 {
 							t.Fatalf("no project argument must grant nothing, got %v", eff.Projects)
 						}
 						return
 					}
-					if len(eff.Projects) != 1 || eff.Projects[0].ID != project {
-						t.Fatalf("project not listed: %+v", eff.Projects)
+					if len(eff.Projects) != len(projects) {
+						t.Fatalf("listed projects = %v, want %v", eff.Projects, projects)
 					}
-					if !eff.Projects[0].Allows(config.OpRead) {
-						t.Fatal("listed project must be read-eligible")
+					for _, project := range projects {
+						rules := eff.ProjectRules(project)
+						if rules == nil {
+							t.Fatalf("project %q not listed: %v", project, eff.Projects)
+						}
+						if !rules.Allows(config.OpRead) {
+							t.Fatalf("listed project %q must be read-eligible", project)
+						}
 					}
 					if profile == config.ProfileStdio && eff.Connection.TokenEnv != "GITLAB_MCP_TOKEN" {
 						t.Fatalf("stdio config tokenEnv = %q", eff.Connection.TokenEnv)
@@ -99,11 +105,22 @@ func TestGenerateConfigRefusesBadInput(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := generateConfig(tc.profile, tc.url, tc.project, tc.format)
+			var projects []string
+			if tc.project != "" {
+				projects = []string{tc.project}
+			}
+			_, err := generateConfig(tc.profile, tc.url, projects, tc.format)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error %v does not contain %q", err, tc.wantErr)
 			}
 		})
+	}
+
+	// Duplicate project paths fail at generation through the parser's
+	// duplicate-key rule, never as a silent merge.
+	if _, err := generateConfig("stdio", "https://g.internal", []string{"a/b", "a/b"}, "yaml"); err == nil ||
+		!strings.Contains(err.Error(), `repeats key "a/b"`) {
+		t.Fatalf("duplicate project error = %v", err)
 	}
 }
 

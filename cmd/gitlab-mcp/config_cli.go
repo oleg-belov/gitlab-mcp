@@ -12,6 +12,16 @@ import (
 	"github.com/oleg-belov/gitlab-mcp/internal/config"
 )
 
+// projectList collects repeated --project flags for init.
+type projectList []string
+
+func (p *projectList) String() string { return strings.Join(*p, ",") }
+
+func (p *projectList) Set(value string) error {
+	*p = append(*p, value)
+	return nil
+}
+
 // runInit implements the config generator: print a minimal, valid starter
 // policy to stdout. It never writes files, starts services, contacts GitLab
 // or asks for credentials, and its output carries no secret values — for the
@@ -20,12 +30,13 @@ func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	profile := fs.String("profile", "", "launch profile: stdio, local-review or shared-review (required)")
 	gitlabURL := fs.String("gitlab-url", "", "self-managed GitLab HTTPS origin (required)")
-	project := fs.String("project", "", "optional exact project path to list; without it the policy grants no project access")
+	var projects projectList
+	fs.Var(&projects, "project", "exact project path to list; repeatable; without it the policy grants no project access")
 	format := fs.String("format", "yaml", "output format: yaml or json")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
-	out, err := generateConfig(*profile, *gitlabURL, *project, *format)
+	out, err := generateConfig(*profile, *gitlabURL, projects, *format)
 	if err != nil {
 		slog.Error("init failed", "err", err)
 		os.Exit(2)
@@ -37,7 +48,7 @@ func runInit(args []string) {
 // output parses through the same strict loader the operator will run, so an
 // invalid profile, origin or project path fails here with the parser's own
 // field-path diagnostic.
-func generateConfig(profile, gitlabURL, project, format string) (string, error) {
+func generateConfig(profile, gitlabURL string, projects []string, format string) (string, error) {
 	switch format {
 	case "", "yaml", "json":
 	default:
@@ -48,16 +59,18 @@ func generateConfig(profile, gitlabURL, project, format string) (string, error) 
 	default:
 		return "", fmt.Errorf("--profile must be stdio, local-review or shared-review, got %q", profile)
 	}
-	if strings.ContainsAny(project, " \t") {
-		return "", fmt.Errorf("--project must be an exact \"group/project\" path, got %q", project)
+	for _, project := range projects {
+		if strings.ContainsAny(project, " \t") {
+			return "", fmt.Errorf("--project must be an exact \"group/project\" path, got %q", project)
+		}
 	}
 
 	var raw string
 	switch format {
 	case "json":
-		raw = initJSON(profile, gitlabURL, project)
+		raw = initJSON(profile, gitlabURL, projects)
 	default:
-		raw = initYAML(profile, gitlabURL, project)
+		raw = initYAML(profile, gitlabURL, projects)
 	}
 	// The generated file must revalidate before it reaches stdout.
 	if _, err := config.Parse([]byte(raw)); err != nil {
@@ -66,7 +79,7 @@ func generateConfig(profile, gitlabURL, project, format string) (string, error) 
 	return raw, nil
 }
 
-func initYAML(profile, gitlabURL, project string) string {
+func initYAML(profile, gitlabURL string, projects []string) string {
 	var b strings.Builder
 	b.WriteString("schemaVersion: 2\n\n")
 	fmt.Fprintf(&b, "profile: %s\n\n", profile)
@@ -77,30 +90,32 @@ func initYAML(profile, gitlabURL, project string) string {
 		b.WriteString("  tokenEnv: GITLAB_MCP_TOKEN\n")
 	}
 	b.WriteString("\npolicy:\n  projects:\n")
-	if project == "" {
+	if len(projects) == 0 {
 		// An empty allowlist is explicit: no project access until a path is
 		// listed here.
 		b.WriteString("    {}\n")
-	} else {
+		return b.String()
+	}
+	for _, project := range projects {
 		fmt.Fprintf(&b, "    %s: {}\n", project)
 	}
 	return b.String()
 }
 
-func initJSON(profile, gitlabURL, project string) string {
+func initJSON(profile, gitlabURL string, projects []string) string {
 	conn := map[string]any{"gitlabUrl": gitlabURL}
 	if config.Profile(profile) == config.ProfileStdio {
 		conn["tokenEnv"] = "GITLAB_MCP_TOKEN"
 	}
-	projects := map[string]any{}
-	if project != "" {
-		projects[project] = map[string]any{}
+	projectMap := map[string]any{}
+	for _, project := range projects {
+		projectMap[project] = map[string]any{}
 	}
 	doc := map[string]any{
 		"schemaVersion": config.SupportedSchemaVersion,
 		"profile":       profile,
 		"connection":    conn,
-		"policy":        map[string]any{"projects": projects},
+		"policy":        map[string]any{"projects": projectMap},
 	}
 	buf, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

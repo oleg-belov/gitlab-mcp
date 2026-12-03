@@ -366,7 +366,7 @@ func usage() {
   gitlab-mcp connect-local --socket <path>       connect Codex to an active workday
   gitlab-mcp init --profile <p> --gitlab-url <url>
                                                   print a minimal valid starter policy to stdout
-                                                  [--project <group/project>] [--format yaml|json]
+                                                  [--project <group/project>]... [--format yaml|json]
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
                                                   [--format text|json]
   gitlab-mcp doctor --config <org-policy.yaml>    offline policy intent, next steps, not-checked labels

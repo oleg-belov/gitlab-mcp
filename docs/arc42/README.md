@@ -151,9 +151,9 @@ interaction and its transport. Stdio and HTTPS are alternative server modes.
 
 | Component | Owns | Interface with the rest of the system |
 | --- | --- | --- |
-| [CLI and stdio composition](../../cmd/gitlab-mcp/main.go) | Subcommand dispatch, startup credential, policy loading and tool registration | Starts the MCP SDK server with review dependencies. With policy and an approval store, adds staged write handlers. Also exposes offline policy validation and the operator approval command. |
+| [CLI and stdio composition](../../cmd/gitlab-mcp/main.go) | Subcommand dispatch, startup credential, policy loading and tool registration | Starts the MCP SDK server with review dependencies. With policy and an approval store, adds staged write handlers. Also exposes the offline policy commands (`init`, `validate`, `doctor`) and the operator approval command. |
 | [HTTPS composition](../../cmd/gitlab-mcp/http.go) | Private TLS listener, credential selection and request lifetime | Builds a stateless read-only MCP server for each request. Passes a credential-bound GitLab client into the tool dependencies. |
-| [Configuration](../../internal/config/config.go) | Policy schema, defaulting, project rules and revision digest | Supplies the allowlist, operations, approved targets, template references and redacted effective-policy summary. |
+| [Configuration](../../internal/config/config.go) and the [schema](../../internal/config/v2.go) | Single strict policy schema (version 2), launch profiles, defaulting, project rules, provenance and revision digest | Supplies the profile and credential source, the allowlist, operations, approvals, approved targets, template references and a redacted provenance-carrying summary. Each launch entry point refuses a policy whose profile does not match. |
 | [Capability gate](../../internal/capabilities/capabilities.go) | Authorization for a project and operation | Evaluates policy, PAT introspection, token scope and effective GitLab role. Reuses evidence within its freshness window. |
 | [Review tools](../../internal/tools/tools.go) and [prompts](../../internal/tools/prompts.go) | MCP tool and resource contracts, workflow prompts and bounded review output | Use the gate and REST client for reads. Expose MR versions, discussion state and template provenance to the review workflow. |
 | [Write handlers](../../internal/tools/writes.go) | Operation-specific previews, state checks and execution | Pass binding metadata to the approval store. Route an authorized execution to the REST client or the optional Git worker. |
@@ -383,6 +383,13 @@ Boxes group the alternative launch profiles and show where their processes
 run. Arrows show process launch or network requests. The operator limits
 access to the private backend environment to the gateway path.
 
+Every policy file names exactly one launch profile (`stdio`,
+`local-review`, `shared-review`) and the policy schema has exactly one
+version (2): each entry point refuses a policy that declares another
+profile instead of guessing the launch mode, and the retired policy layout
+is rejected with its migration path
+([Configuration reference](../config/reference.md)).
+
 | Profile | Runtime and state | Qualification |
 | --- | --- | --- |
 | Local stdio review | One Go process per launch, standalone or in Docker. Reads policy and a startup token, and writes protocol traffic to stdout. The normal review path uses no ledger or repository mount. | SDK and packaging smoke evidence exists. Live read qualification is tracked in [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
@@ -455,7 +462,7 @@ selected by operator policy and use the same project read boundary.
 
 | State | Lifetime and owner |
 | --- | --- |
-| Effective policy | In memory from startup. The operator manages the source file. The revision covers resolved project rules, schema, origin and path prefix. |
+| Effective policy | In memory from startup. The operator manages the source file. The revision covers the resolved rules: schema, profile, connection settings, project membership, operations, approvals, targets and workflow references, over sorted sets. |
 | Credential evidence | Held by the applicable capability gate. In stdio it can be reused within the freshness window. Shared HTTPS starts a fresh gate for each request. |
 | Approval metadata | A local JSON file carries digests, timestamps, confirmation and consumption. The client re-presents the preview payload. Requests expire after 15 minutes by default. Consumption records an attempt and GitLab holds the outcome. |
 | MR, discussion and ref state | GitLab is authoritative. Resolve uncertain write outcomes by reading current GitLab state. |
