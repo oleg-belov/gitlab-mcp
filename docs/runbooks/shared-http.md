@@ -34,7 +34,9 @@ route through the gateway as stateless Streamable HTTP.
 1. Authenticate and authorize each incoming MCP request. Verify its MCP token
    audience. Remove inbound `X-GitLab-MCP-User-Token` from client requests and
    redact that header from gateway logs and tracing.
-2. Choose the GitLab identity. For per-user delegation, omit `gitlab.tokenEnv`
+2. Choose the GitLab identity. The policy file must set `profile: shared-review`
+   and the backend refuses write operations in the policy. For per-user
+   delegation, omit `connection.tokenEnv`
    or leave its environment variable unset. Have the gateway obtain a separate
    GitLab access token for the authenticated user from its OAuth or credential
    service and set `X-GitLab-MCP-User-Token` on the gateway-to-backend request.

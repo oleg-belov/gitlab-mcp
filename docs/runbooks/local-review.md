@@ -24,9 +24,10 @@ eight hours when explicitly configured.
 
 3. Set your GitLab HTTPS origin and project in
    [review.yaml](../../examples/local-keychain/review.yaml) and, for publishing,
-   [publish.yaml](../../examples/local-keychain/publish.yaml). Match the
-   integration branch in the publishing policy to your project.
-   Leave `gitlab.tokenEnv` unset.
+   [publish.yaml](../../examples/local-keychain/publish.yaml). Keep the
+   profile `local-review` and match the allowed targets in the publishing
+   policy to your project. Leave `connection.tokenEnv` unset — the launcher
+   supplies the credential.
 4. In [compose.yaml](../../examples/local-keychain/compose.yaml), set `user`
    to the UID and GID from `id -u` and `id -g`. For publishing, set the Git
    author name and email. The Compose file selects the local image, mounts
@@ -218,7 +219,7 @@ branch to still be at the approved base. Verify the result with `get_branch`.
 
 ### Post a new inline discussion
 
-Add `comment` to `defaults.permittedOperations` in the publishing policy
+Add `comment` to `defaults.operations` in the publishing policy
 and open a new session. The fine-grained token needs Merge Request Read and
 Create. [GitLab REST permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/#merge-request)
 

@@ -291,10 +291,15 @@ The proposed PRD ticket IDs below come from the config, policy and setup PRD
   `examples/config/v2-shared-pilot.yaml` and its `.json` twin. Tests
   (`internal/config/v2_test.go`): `TestV2ExampleFixturesLoadAndDecide` proves
   the matrix from the shipped files in both formats (one shared revision);
-  `TestV2LegacyFixturesDispatchToV1` keeps `organization.yaml` and
-  `organization-override.yaml` on the v1 parser;
   `TestV2EmptyOperationsDenyWhileV1Inherits` pins the empty-list difference.
   Gap: the examples are not yet launchable — profile wiring is CFG-03.
+- **Addendum (2026-12-03, single-format decision).** The maintainer replaced
+  the dual-schema plan: v2 is the only format. `organization.yaml` and
+  `organization-override.yaml` are schema 2; the ADR-0001 override
+  target+template contract is proven by `TestOverrideFixtureChangesTargetAndTemplate`,
+  and the retired-v1 dispatch test was replaced by the migration-hint
+  rejection test (`TestParseSingleSchema`). The empty-list difference is now
+  v2-only behavior (`TestV2EmptyOperationsDeny`).
 
 ### CFG-02 · Parse and resolve strict v2 YAML and JSON
 
@@ -323,6 +328,23 @@ The proposed PRD ticket IDs below come from the config, policy and setup PRD
   `mise run test` (race) green with the v1 test file untouched. Gaps:
   launch-path binding (CFG-03), CLI commands (CFG-04), migration preview
   (CFG-05).
+- **Addendum (2026-12-03, single-format decision).** Maintainer decision:
+  v2 replaces the retired v1 layout — one schema, one parser and one resolved
+  model (`config.Parse`/`Load`); a v1 file is rejected with its rename list
+  instead of being parsed. `profile: stdio` was added for the direct server,
+  and `connection.tokenEnv`, `requiredApprovals` and
+  `targets.releaseTarget` carry the launch-path settings. Write operations
+  parse as ordinary policy; enforcement lives at the entry points, which now
+  gate profile compatibility (stdio serve ↔ `stdio`, serve-http ↔
+  `shared-review` and refuses write-enabled policies, local launcher ↔
+  `local-review`). Executed: unified `Effective` model with provenance and
+  the `policy2-` revision incl. approvals and release target; all
+  capabilities, tools and cmd tests migrated to schema 2; example and
+  local-keychain policies rewritten; entry-point profile-gate tests pass;
+  `mise run check`, `mise run test` (race) and `mise run smoke` green.
+  Entry-point profile binding landed with this swap, ahead of CFG-03's
+  remaining runtime work; open gaps: CLI commands (CFG-04), migration
+  preview command (CFG-05), shared pilot qualification (CFG-06).
 
 ## Sources and handoff
 
