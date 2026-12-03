@@ -1,11 +1,14 @@
 // Schema v2 of the organization policy (config-first contract, CFG-01/CFG-02).
 //
-// v2 makes omission, inheritance, explicit denial and unsupported operations
-// distinguishable. The file names a launch profile that fixes the transport
-// and the credential source; the first release is review-reads-only, so any
-// write operation is rejected under either profile. Credentials never live in
-// the file — the profile names where they come from, and the existing
-// secret/launcher paths supply them.
+// v2 is the single policy format. It makes omission, inheritance, explicit
+// denial and unsupported operations distinguishable. The file names a launch
+// profile that fixes the transport and the credential source; the parser
+// accepts every operation name, and each launch entry point refuses a policy
+// whose operations do not match what that entry point can enforce — a
+// mismatched file is rejected, never guessed into another launch mode.
+// Credential values never live in the file: connection.tokenEnv only names
+// the environment variable that carries the GitLab token, and the local
+// profiles keep it unset in favor of their launcher and gateway paths.
 //
 // Parsing is strict by construction: the document is walked as a YAML node
 // tree, so unknown and duplicate keys, multiple documents, explicit nulls,
@@ -51,6 +54,11 @@ const maxSchemaDepth = 64
 type V2Profile string
 
 const (
+	// ProfileStdio launches the direct stdio server: the credential is read
+	// at startup from the environment variable named by
+	// connection.tokenEnv, and staged writes require the operator's
+	// double-opt-in launch flags.
+	ProfileStdio V2Profile = "stdio"
 	// ProfileLocalReview launches through the local macOS Keychain review
 	// launcher, which supplies a credential to its read-only backend. The
 	// policy parser never reads Keychain.
@@ -63,10 +71,14 @@ const (
 // CredentialSource names where the GitLab credential comes from under the
 // profile, for redacted diagnostics. It never carries a credential value.
 func (p V2Profile) CredentialSource() string {
-	if p == ProfileSharedReview {
+	switch p {
+	case ProfileSharedReview:
 		return "gateway: per-user GitLab credential"
+	case ProfileLocalReview:
+		return "local launcher credential"
+	default:
+		return "environment variable named by connection.tokenEnv"
 	}
-	return "local launcher credential"
 }
 
 // V2Source records where an effective setting came from: the built-in
@@ -86,32 +98,40 @@ const (
 
 // V2Connection is the resolved connection section. The URL carries no
 // deployment subpath (use PathPrefix), no credentials, and no query or
-// fragment; TLS launch credentials stay outside the policy file.
+// fragment; TLS launch credentials stay outside the policy file. TokenEnv
+// only names the environment variable carrying the GitLab token — the value
+// is loaded separately at serve time and never logged.
 type V2Connection struct {
 	GitlabURL     string
 	PathPrefix    string
 	CACertificate string
 	Proxy         string
+	TokenEnv      string
 }
 
 // V2Targets is one resolved target rule. Allowed lists the exact branches a
 // request may select; it is operator-authored policy, not a request-time
-// override and not a way around GitLab permissions.
+// override and not a way around GitLab permissions. ReleaseTarget is the
+// active release branch for fix-classified work.
 type V2Targets struct {
-	Default       string
-	Allowed       []string
-	DefaultSource V2Source
-	AllowedSource V2Source
+	Default             string
+	Allowed             []string
+	ReleaseTarget       string
+	DefaultSource       V2Source
+	AllowedSource       V2Source
+	ReleaseTargetSource V2Source
 }
 
 // V2ProjectRules is the effective rule set for one allowlisted project.
 type V2ProjectRules struct {
-	ID               string
-	Operations       []Operation // sorted; empty means every operation is denied
-	OperationsSource V2Source
-	Targets          V2Targets
-	MRTemplate       string
-	MRTemplateRef    string
+	ID                string
+	Operations        []Operation // sorted; empty means every operation is denied
+	OperationsSource  V2Source
+	RequiredApprovals int
+	ApprovalsSource   V2Source
+	Targets           V2Targets
+	MRTemplate        string
+	MRTemplateRef     string
 }
 
 // Allows reports whether the resolved policy permits op for the project.
@@ -317,17 +337,17 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	// profile: required, chooses transport and credential source.
 	pn, ok := fields["profile"]
 	if !ok {
-		return nil, v2Errorf("profile", "is required; set profile: local-review or shared-review")
+		return nil, v2Errorf("profile", "is required; set profile: stdio, local-review or shared-review")
 	}
 	profileStr, err := v2String("profile", pn)
 	if err != nil {
 		return nil, err
 	}
 	switch profile := V2Profile(profileStr); profile {
-	case ProfileLocalReview, ProfileSharedReview:
+	case ProfileStdio, ProfileLocalReview, ProfileSharedReview:
 		e.Profile = profile
 	default:
-		return nil, v2Errorf("profile", "must be local-review or shared-review, got %q", profileStr)
+		return nil, v2Errorf("profile", "must be stdio, local-review or shared-review, got %q", profileStr)
 	}
 	e.CredentialSource = e.Profile.CredentialSource()
 
@@ -337,7 +357,7 @@ func parseV2(raw []byte) (*V2Effective, error) {
 		return nil, v2Errorf("connection", "is required; add connection.gitlabUrl")
 	}
 	cf, err := v2Fields("connection", cn, 2, map[string]struct{}{
-		"gitlabUrl": {}, "pathPrefix": {}, "caCertificate": {}, "proxy": {},
+		"gitlabUrl": {}, "pathPrefix": {}, "caCertificate": {}, "proxy": {}, "tokenEnv": {},
 	})
 	if err != nil {
 		return nil, err
@@ -365,6 +385,15 @@ func parseV2(raw []byte) (*V2Effective, error) {
 			return nil, err
 		}
 	}
+	if n, ok := cf["tokenEnv"]; ok {
+		if conn.TokenEnv, err = v2String("connection.tokenEnv", n); err != nil {
+			return nil, err
+		}
+		if !envVarRe.MatchString(conn.TokenEnv) {
+			return nil, v2Errorf("connection.tokenEnv",
+				"must be an environment variable name (A-Z0-9_); the value itself never appears here")
+		}
+	}
 	if err := validateV2Connection(&conn); err != nil {
 		return nil, err
 	}
@@ -379,7 +408,7 @@ func parseV2(raw []byte) (*V2Effective, error) {
 			return nil, err
 		}
 		if dn, ok := pf["defaults"]; ok {
-			d, err := parseV2Defaults(dn, e.Profile)
+			d, err := parseV2Defaults(dn)
 			if err != nil {
 				return nil, err
 			}
@@ -430,19 +459,33 @@ func parseV2(raw []byte) (*V2Effective, error) {
 			if !projectRe.MatchString(id) {
 				return nil, v2Errorf(path, "invalid project path; use the exact \"group/project\" path (patterns and wildcards are not part of v2)")
 			}
-			pf, err := v2Fields(path, pair.Value, 4, map[string]struct{}{"operations": {}, "targets": {}})
+			pf, err := v2Fields(path, pair.Value, 4, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
 			if err != nil {
 				return nil, err
 			}
 			rules := V2ProjectRules{ID: id}
 			if n, ok := pf["operations"]; ok {
-				ops, err := parseV2Operations(path+".operations", n, e.Profile, defaults.ops, defaults.opsSrc)
+				ops, err := parseV2Operations(path+".operations", n, defaults.ops, defaults.opsSrc)
 				if err != nil {
 					return nil, err
 				}
 				rules.Operations, rules.OperationsSource = ops, SourceProject
 			} else {
 				rules.Operations, rules.OperationsSource = defaults.ops, defaults.opsSrc
+			}
+			if n, ok := pf["requiredApprovals"]; ok {
+				if rules.RequiredApprovals, err = parseV2Approvals(path+".requiredApprovals", n); err != nil {
+					return nil, err
+				}
+				// A project may not lower the organization floor.
+				if rules.RequiredApprovals < defaults.approvals {
+					return nil, v2Errorf(path+".requiredApprovals",
+						"%d lowers the organization approval floor of %d; approvals may only increase",
+						rules.RequiredApprovals, defaults.approvals)
+				}
+				rules.ApprovalsSource = SourceProject
+			} else {
+				rules.RequiredApprovals, rules.ApprovalsSource = defaults.approvals, defaults.approvalsSrc
 			}
 			targets := defaults.targets
 			if tn, ok := pf["targets"]; ok {
@@ -505,33 +548,43 @@ func parseV2(raw []byte) (*V2Effective, error) {
 
 // v2ResolvedDefaults is the defaults section after resolution.
 type v2ResolvedDefaults struct {
-	ops     []Operation
-	opsSrc  V2Source
-	targets V2Targets // Allowed nil until derived from the resolved default
+	ops          []Operation
+	opsSrc       V2Source
+	approvals    int
+	approvalsSrc V2Source
+	targets      V2Targets // Allowed nil until derived from the resolved default
 }
 
 // v2BuiltinDefaults is the built-in resolution before any config applies.
 func v2BuiltinDefaults() v2ResolvedDefaults {
 	return v2ResolvedDefaults{
-		ops:     []Operation{OpRead},
-		opsSrc:  SourceBuiltin,
-		targets: V2Targets{Default: "main", DefaultSource: SourceBuiltin},
+		ops:          []Operation{OpRead},
+		opsSrc:       SourceBuiltin,
+		approvals:    0,
+		approvalsSrc: SourceBuiltin,
+		targets:      V2Targets{Default: "main", DefaultSource: SourceBuiltin},
 	}
 }
 
-// parseV2Defaults resolves the defaults section against the profile ceiling.
-func parseV2Defaults(n *yaml.Node, profile V2Profile) (*v2ResolvedDefaults, error) {
-	df, err := v2Fields("policy.defaults", n, 3, map[string]struct{}{"operations": {}, "targets": {}})
+// parseV2Defaults resolves the defaults section.
+func parseV2Defaults(n *yaml.Node) (*v2ResolvedDefaults, error) {
+	df, err := v2Fields("policy.defaults", n, 3, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
 	if err != nil {
 		return nil, err
 	}
 	d := v2BuiltinDefaults()
 	if on, ok := df["operations"]; ok {
-		ops, err := parseV2Operations("policy.defaults.operations", on, profile, nil, SourceBuiltin)
+		ops, err := parseV2Operations("policy.defaults.operations", on, nil, SourceBuiltin)
 		if err != nil {
 			return nil, err
 		}
 		d.ops, d.opsSrc = ops, SourceDefaults
+	}
+	if an, ok := df["requiredApprovals"]; ok {
+		if d.approvals, err = parseV2Approvals("policy.defaults.requiredApprovals", an); err != nil {
+			return nil, err
+		}
+		d.approvalsSrc = SourceDefaults
 	}
 	if tn, ok := df["targets"]; ok {
 		tf, err := v2Fields("policy.defaults.targets", tn, 4, map[string]struct{}{"default": {}, "allowed": {}})
@@ -572,10 +625,12 @@ func parseV2Defaults(n *yaml.Node, profile V2Profile) (*v2ResolvedDefaults, erro
 	return &d, nil
 }
 
-// parseV2Operations validates an operations list against the profile ceiling
-// and, for projects, the organization default. An explicit empty list denies
-// all operations — that is v2, where the same list in v1 inherits.
-func parseV2Operations(path string, n *yaml.Node, profile V2Profile, ceiling []Operation, ceilingSrc V2Source) ([]Operation, error) {
+// parseV2Operations validates an operations list and, for projects, the
+// organization default. Every operation name is accepted here; the launch
+// entry points refuse policies their transport cannot honor. An explicit
+// empty list denies all operations — that is v2, where the same list in the
+// retired v1 format inherited.
+func parseV2Operations(path string, n *yaml.Node, ceiling []Operation, ceilingSrc V2Source) ([]Operation, error) {
 	list, err := v2StringList(path, n)
 	if err != nil {
 		return nil, err
@@ -586,11 +641,6 @@ func parseV2Operations(path string, n *yaml.Node, profile V2Profile, ceiling []O
 		op := Operation(raw)
 		if !validOperation(op) {
 			return nil, v2Errorf(path, "unknown operation %q (recognized names: %v)", raw, AllOperations)
-		}
-		if op != OpRead {
-			// Recognized name, but a write: neither v2 profile can execute a
-			// write in the first release.
-			return nil, v2WriteDenied(path, op, profile)
 		}
 		if seen[op] {
 			return nil, v2Errorf(path, "repeats operation %q; keep one entry", raw)
@@ -612,9 +662,30 @@ func parseV2Operations(path string, n *yaml.Node, profile V2Profile, ceiling []O
 	return ops, nil
 }
 
+// parseV2Approvals reads one approval count. The approval channel records a
+// single operator confirmation and cannot authenticate distinct approvers,
+// so a configured count above 1 would display an enforcement the server
+// cannot perform (GLM-10).
+func parseV2Approvals(path string, n *yaml.Node) (int, error) {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
+		return 0, v2Errorf(path, "must be an unquoted integer (0 or 1), got %s", v2Describe(n))
+	}
+	v, err := strconv.Atoi(n.Value)
+	if err != nil {
+		return 0, v2Errorf(path, "must be an unquoted integer (0 or 1)")
+	}
+	if v < 0 {
+		return 0, v2Errorf(path, "must be >= 0")
+	}
+	if v > 1 {
+		return 0, v2Errorf(path, "%d exceeds the supported maximum of 1: the approval channel cannot yet authenticate distinct approvers", v)
+	}
+	return v, nil
+}
+
 // parseV2Targets resolves one targets section against the inherited rule.
 func parseV2Targets(path string, n *yaml.Node, inherited V2Targets) (*V2Targets, error) {
-	tf, err := v2Fields(path, n, 5, map[string]struct{}{"default": {}, "allowed": {}})
+	tf, err := v2Fields(path, n, 5, map[string]struct{}{"default": {}, "allowed": {}, "releaseTarget": {}})
 	if err != nil {
 		return nil, err
 	}
@@ -648,6 +719,20 @@ func parseV2Targets(path string, n *yaml.Node, inherited V2Targets) (*V2Targets,
 	if !contains(t.Allowed, t.Default) {
 		return nil, v2Errorf(path+".allowed",
 			"must list the default target %q; add it or set targets.default to a listed branch", t.Default)
+	}
+	if n, ok := tf["releaseTarget"]; ok {
+		v, err := v2String(path+".releaseTarget", n)
+		if err != nil {
+			return nil, err
+		}
+		if err := v2CheckBranch(path+".releaseTarget", v); err != nil {
+			return nil, err
+		}
+		if !contains(t.Allowed, v) {
+			return nil, v2Errorf(path+".releaseTarget",
+				"%q is not in the allowed targets %v; add it to targets.allowed", v, t.Allowed)
+		}
+		t.ReleaseTarget, t.ReleaseTargetSource = v, SourceProject
 	}
 	return &t, nil
 }
@@ -699,24 +784,20 @@ func v2CheckBranch(path, branch string) error {
 	return nil
 }
 
-// v2WriteDenied is the targeted error for a write operation under a v2
-// review profile.
-func v2WriteDenied(path string, op Operation, profile V2Profile) error {
-	return v2Errorf(path, "%s exceeds the %s profile; remove it. No write-enabled v2 profile is available", op, profile)
-}
-
 // v2Revision digests the effective v2 policy. Canonical JSON over sorted
 // sets keeps the revision stable across comments, key order, formatting and
 // equivalent list order; semantic changes move it. The policy2- prefix keeps
-// v2 revisions distinct from v1 hashes by construction.
+// v2 revisions distinct from hashes of the retired v1 format by construction.
 func v2Revision(e *V2Effective) (string, error) {
 	type revProject struct {
-		ID             string   `json:"id"`
-		Operations     []string `json:"operations"`
-		DefaultTarget  string   `json:"defaultTarget"`
-		AllowedTargets []string `json:"allowedTargets"`
-		MRTemplate     string   `json:"mrTemplate,omitempty"`
-		MRTemplateRef  string   `json:"mrTemplateRef,omitempty"`
+		ID                string   `json:"id"`
+		Operations        []string `json:"operations"`
+		RequiredApprovals int      `json:"requiredApprovals"`
+		DefaultTarget     string   `json:"defaultTarget"`
+		AllowedTargets    []string `json:"allowedTargets"`
+		ReleaseTarget     string   `json:"releaseTarget,omitempty"`
+		MRTemplate        string   `json:"mrTemplate,omitempty"`
+		MRTemplateRef     string   `json:"mrTemplateRef,omitempty"`
 	}
 	payload := struct {
 		Schema       int          `json:"schema"`
@@ -738,12 +819,14 @@ func v2Revision(e *V2Effective) (string, error) {
 	}
 	for _, p := range e.Projects {
 		payload.Projects = append(payload.Projects, revProject{
-			ID:             p.ID,
-			Operations:     operationNames(p.Operations),
-			DefaultTarget:  p.Targets.Default,
-			AllowedTargets: sortedCopy(p.Targets.Allowed),
-			MRTemplate:     p.MRTemplate,
-			MRTemplateRef:  p.MRTemplateRef,
+			ID:                p.ID,
+			Operations:        operationNames(p.Operations),
+			RequiredApprovals: p.RequiredApprovals,
+			DefaultTarget:     p.Targets.Default,
+			AllowedTargets:    sortedCopy(p.Targets.Allowed),
+			ReleaseTarget:     p.Targets.ReleaseTarget,
+			MRTemplate:        p.MRTemplate,
+			MRTemplateRef:     p.MRTemplateRef,
 		})
 	}
 	buf, err := json.Marshal(&payload)

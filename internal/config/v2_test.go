@@ -417,16 +417,6 @@ func TestV2Rejects(t *testing.T) {
 			wantErr: "connection.gitlabUrl: must be a string",
 		},
 		{
-			name:    "write operation in defaults",
-			doc:     head + conn + "policy: {defaults: {operations: [read, create_mr]}}",
-			wantErr: "policy.defaults.operations: create_mr exceeds the shared-review profile; remove it. No write-enabled v2 profile is available",
-		},
-		{
-			name:    "write operation in project",
-			doc:     head + conn + "policy: {projects: {platform/api: {operations: [read, comment]}}}",
-			wantErr: "policy.projects.platform/api.operations: comment exceeds the shared-review profile",
-		},
-		{
 			name:    "project cannot add a denied operation",
 			doc:     head + conn + "policy: {defaults: {operations: []}, projects: {a/b: {operations: [read]}}}",
 			wantErr: "read is not in the organization operations []",
@@ -510,6 +500,46 @@ func TestV2Rejects(t *testing.T) {
 			name:    "https proxy",
 			doc:     head + "connection: {gitlabUrl: https://g.internal, proxy: https://proxy.internal:3128}",
 			wantErr: "connection.proxy: must be an http:// URL",
+		},
+		{
+			name:    "bad token env name",
+			doc:     head + "connection: {gitlabUrl: https://g.internal, tokenEnv: glpat-secretvalue}",
+			wantErr: "connection.tokenEnv: must be an environment variable name",
+		},
+		{
+			name:    "negative approval floor",
+			doc:     head + conn + "policy: {defaults: {requiredApprovals: -1}}",
+			wantErr: "policy.defaults.requiredApprovals: must be >= 0",
+		},
+		{
+			name:    "approval floor above 1",
+			doc:     head + conn + "policy: {defaults: {requiredApprovals: 2}}",
+			wantErr: "policy.defaults.requiredApprovals: 2 exceeds the supported maximum of 1",
+		},
+		{
+			name:    "project approvals above 1",
+			doc:     head + conn + "policy: {projects: {a/b: {requiredApprovals: 3}}}",
+			wantErr: "policy.projects.a/b.requiredApprovals: 3 exceeds the supported maximum of 1",
+		},
+		{
+			name:    "project lowers the approval floor",
+			doc:     head + conn + "policy: {defaults: {requiredApprovals: 1}, projects: {a/b: {requiredApprovals: 0}}}",
+			wantErr: "lowers the organization approval floor of 1",
+		},
+		{
+			name:    "release target outside the allowed list",
+			doc:     head + conn + "policy: {projects: {a/b: {targets: {allowed: [main], releaseTarget: release/1.2}}}}",
+			wantErr: "policy.projects.a/b.targets.releaseTarget: \"release/1.2\" is not in the allowed targets",
+		},
+		{
+			name:    "invalid release target branch",
+			doc:     head + conn + "policy: {projects: {a/b: {targets: {allowed: [main, release/1.2], releaseTarget: bad..release}}}}",
+			wantErr: "invalid branch name",
+		},
+		{
+			name:    "float approval count",
+			doc:     head + conn + "policy: {defaults: {requiredApprovals: 1.5}}",
+			wantErr: "policy.defaults.requiredApprovals: must be an unquoted integer (0 or 1)",
 		},
 	}
 
@@ -648,5 +678,75 @@ func TestV2LegacyFixturesDispatchToV1(t *testing.T) {
 		if p.V1 == nil || p.V2 != nil || p.SchemaVersion != 1 {
 			t.Fatalf("%s dispatched wrong: schema=%d v1=%v v2=%v", path, p.SchemaVersion, p.V1 != nil, p.V2 != nil)
 		}
+	}
+}
+
+// TestV2WriteOperationsResolve: the parser accepts every operation name —
+// write enablement is operator policy, and the launch entry points refuse
+// policies their transport cannot honor.
+func TestV2WriteOperationsResolve(t *testing.T) {
+	doc := `
+schemaVersion: 2
+profile: stdio
+connection: {gitlabUrl: https://g.internal, tokenEnv: GITLAB_MCP_TOKEN}
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/full: {}
+    platform/narrow: {operations: [read, comment], targets: {allowed: [main, release/18.5, release/18.6], releaseTarget: release/18.5}}
+`
+	e := parseV2Str(t, doc)
+	if e.Profile != ProfileStdio || e.CredentialSource != "environment variable named by connection.tokenEnv" {
+		t.Fatalf("stdio profile resolution wrong: %+v", e)
+	}
+	if e.Connection.TokenEnv != "GITLAB_MCP_TOKEN" {
+		t.Fatalf("tokenEnv = %q", e.Connection.TokenEnv)
+	}
+
+	full := e.ProjectRules("platform/full")
+	for _, op := range AllOperations {
+		if !full.Allows(op) {
+			t.Fatalf("platform/full lacks %q: %v", op, full.Operations)
+		}
+	}
+	if full.RequiredApprovals != 1 || full.ApprovalsSource != SourceDefaults {
+		t.Fatalf("approvals = %d (source %v), want 1 from defaults", full.RequiredApprovals, full.ApprovalsSource)
+	}
+	narrow := e.ProjectRules("platform/narrow")
+	if narrow.Allows(OpWriteBranch) || !narrow.Allows(OpComment) {
+		t.Fatalf("platform/narrow operations wrong: %v", narrow.Operations)
+	}
+	if narrow.Targets.ReleaseTarget != "release/18.5" || narrow.Targets.ReleaseTargetSource != SourceProject {
+		t.Fatalf("release target = %q (source %v)", narrow.Targets.ReleaseTarget, narrow.Targets.ReleaseTargetSource)
+	}
+	if narrow.OperationsSource != SourceProject {
+		t.Fatal("narrowed operations must carry project provenance")
+	}
+
+	// Approvals and the release target are semantic: they move the revision.
+	changed := strings.Replace(doc, "requiredApprovals: 1", "requiredApprovals: 0", 1)
+	if parseV2Str(t, changed).Revision == e.Revision {
+		t.Fatal("revision did not move when the approval floor changed")
+	}
+	changed = strings.Replace(doc, "releaseTarget: release/18.5", "releaseTarget: release/18.6", 1)
+	if parseV2Str(t, changed).Revision == e.Revision {
+		t.Fatal("revision did not move when the release target changed")
+	}
+}
+
+// TestV2ProfileRequired: the profile chooses the launch mode explicitly; an
+// omitted or unknown profile never guesses one.
+func TestV2ProfileRequired(t *testing.T) {
+	doc := strings.Replace(v2Minimal, "profile: local-review\n", "", 1)
+	_, err := ParsePolicy([]byte(doc))
+	if err == nil || !strings.Contains(err.Error(), "profile: is required") {
+		t.Fatalf("missing profile error = %v", err)
+	}
+	bad := strings.Replace(v2Minimal, "local-review", "serve", 1)
+	_, err = ParsePolicy([]byte(bad))
+	if err == nil || !strings.Contains(err.Error(), "must be stdio, local-review or shared-review") {
+		t.Fatalf("unknown profile error = %v", err)
 	}
 }
