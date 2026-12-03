@@ -147,7 +147,12 @@ func validateConfigured(path, format string) (string, error) {
 		}
 		return string(buf) + "\n", nil
 	}
-	return s.Render(), nil
+	rendered := s.Render()
+	if s.DeprecatedSchema {
+		rendered = "note: this file uses the deprecated schema 1 layout, accepted for migration this release.\n" +
+			"note: " + config.V1MigrationHint + "\n" + rendered
+	}
+	return rendered, nil
 }
 
 // runDoctor prints the policy intent loaded from the file and states exactly
@@ -178,7 +183,11 @@ func doctorReport(eff *config.Effective, tokenEnvSet bool) string {
 	var b strings.Builder
 	s := eff.Summarize()
 	fmt.Fprintf(&b, "schema:             %d\n", s.SchemaVersion)
-	fmt.Fprintf(&b, "profile:            %s\n", s.Profile)
+	if s.DeprecatedSchema {
+		fmt.Fprintf(&b, "profile:            %s (implied by the deprecated schema 1 layout; schema 1 stays accepted for migration)\n", s.Profile)
+	} else {
+		fmt.Fprintf(&b, "profile:            %s\n", s.Profile)
+	}
 	fmt.Fprintf(&b, "credential source:  %s\n", s.CredentialSource)
 	fmt.Fprintf(&b, "policy from file:   revision %s\n", s.Revision)
 	if s.TokenEnv != "" {

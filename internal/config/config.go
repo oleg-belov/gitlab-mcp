@@ -1,13 +1,15 @@
 // Package config loads and validates the operator-owned organization policy
 // for gitlab-mcp (GLM-15).
 //
-// The file has exactly one schema, version 2 (schema.go): a strict,
-// profile-based contract with narrowing-only project overrides, offline
-// validation and a policy revision. Loading rejects unknown keys, duplicate
-// keys, multiple documents, explicit nulls, scalar type drift and prohibited
-// YAML constructs before any runtime resource is opened. Secrets never live
-// in this file — connection.tokenEnv only names the environment variable
-// that carries the GitLab token, and the local profiles keep it unset.
+// The canonical schema is version 2 (v2.go): a strict, profile-based contract
+// with narrowing-only project overrides, offline validation and a policy
+// revision. The retired version 1 layout is still parsed for migration
+// (v1.go) with its original semantics and revision algorithm. Loading rejects
+// unknown keys, duplicate keys, multiple documents, explicit nulls, scalar
+// type drift and prohibited YAML constructs before any runtime resource is
+// opened. Secrets never live in this file — connection.tokenEnv only names
+// the environment variable that carries the GitLab token, and the local
+// profiles keep it unset.
 package config
 
 import (
@@ -15,7 +17,9 @@ import (
 	"sort"
 )
 
-// SupportedSchemaVersion is the only schema version this server accepts.
+// SupportedSchemaVersion is the canonical schema version this release writes
+// and qualifies. The retired version 1 layout remains readable for migration
+// with its own parser, semantics and revision (v1.go).
 const SupportedSchemaVersion = 2
 
 // Operation is a permitted operation class. The organization policy baseline

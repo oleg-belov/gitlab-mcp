@@ -47,18 +47,20 @@ func runHTTP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// The shared HTTPS backend honors only the shared-review profile, and it
-	// is a read-only review service: a policy that grants write operations is
-	// refused rather than silently ignored.
-	if eff.Profile != config.ProfileSharedReview {
-		return fmt.Errorf("serve-http requires profile: shared-review; this policy declares %q", eff.Profile)
+	// The shared HTTPS backend honors the shared-review profile and, for
+	// migration, the retired schema 1 layout (which predates profiles and
+	// keeps its historical service-credential precedence on this path). It
+	// is a read-only review service: a policy that grants write operations
+	// is refused rather than silently ignored.
+	if err := requireSharedReadPolicy(eff); err != nil {
+		return err
 	}
-	for _, p := range eff.Projects {
-		for _, op := range p.Operations {
-			if op != config.OpRead {
-				return fmt.Errorf("serve-http is read-only; remove write operation %q from project %q in the policy", op, p.ID)
-			}
+	if eff.LegacySchema() {
+		note := "migrate to profile shared-review for strict per-user delegation"
+		if eff.Connection.TokenEnv != "" {
+			note = "the configured service credential keeps precedence over per-user gateway credentials; " + note
 		}
+		warnLegacySchema(eff, "serve-http", note)
 	}
 	client, err := newGitLabClient(eff, "")
 	if err != nil {
@@ -101,6 +103,23 @@ func runHTTP(ctx context.Context, args []string) error {
 		return nil
 	}
 	return err
+}
+
+// requireSharedReadPolicy accepts the shared-review profile and, for
+// migration, the retired schema 1 layout; it refuses write operations on
+// either path so the shared backend stays a read-only review service.
+func requireSharedReadPolicy(eff *config.Effective) error {
+	if !eff.LegacySchema() && eff.Profile != config.ProfileSharedReview {
+		return fmt.Errorf("serve-http requires profile: shared-review; this policy declares %q", eff.Profile)
+	}
+	for _, p := range eff.Projects {
+		for _, op := range p.Operations {
+			if op != config.OpRead {
+				return fmt.Errorf("serve-http is read-only; remove write operation %q from project %q in the policy", op, p.ID)
+			}
+		}
+	}
+	return nil
 }
 
 func gatewayTLSConfig(pem []byte) (*tls.Config, error) {

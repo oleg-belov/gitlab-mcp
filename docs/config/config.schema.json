@@ -30,7 +30,7 @@
   "properties": {
     "schemaVersion": {
       "const": 2,
-      "description": "Required unquoted integer 2. The retired version 1 layout is rejected with its migration path."
+      "description": "Required unquoted integer 2 for the canonical schema. The parser also accepts the deprecated version 1 layout for migration with legacy semantics; this editor schema describes version 2 only."
     },
     "profile": {
       "enum": ["stdio", "local-review", "shared-review"],

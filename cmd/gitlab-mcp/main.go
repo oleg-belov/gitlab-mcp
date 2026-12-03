@@ -199,17 +199,31 @@ func enableWriteTools(server *mcp.Server, deps *tools.Deps, approvalStore, works
 	return nil
 }
 
+// warnLegacySchema tells the operator on stderr that the loaded policy uses
+// the retired schema 1 layout, which stays accepted for migration this
+// release. The note names what still behaves differently on this entry
+// point, so migration stays deliberate. It never carries policy values.
+func warnLegacySchema(eff *config.Effective, entry, note string) {
+	if !eff.LegacySchema() {
+		return
+	}
+	slog.Warn("deprecated schema 1 policy accepted for migration; move to schemaVersion 2 (docs/config/reference.md carries the mapping)",
+		"entry", entry, "note", note)
+}
+
 // buildDeps resolves policy, credentials and the GitLab boundary for stdio.
-// The stdio entry point honors only the stdio profile: a policy that
-// declares another profile is refused rather than guessed.
+// The stdio entry point honors the stdio profile and, for migration, the
+// retired schema 1 layout (which predates profiles and resolves to stdio).
 func buildDeps(configPath string) (tools.Deps, error) {
 	eff, err := config.Load(configPath)
 	if err != nil {
 		return tools.Deps{}, err
 	}
-	if eff.Profile != config.ProfileStdio {
+	if !eff.LegacySchema() && eff.Profile != config.ProfileStdio {
 		return tools.Deps{}, fmt.Errorf("serve (stdio) requires profile: stdio; this policy declares %q", eff.Profile)
 	}
+	warnLegacySchema(eff, "serve (stdio)",
+		"connection.tokenEnv stays required and names the GitLab credential environment variable; migrate to profile stdio")
 	tokenEnv := eff.Connection.TokenEnv
 	if tokenEnv == "" {
 		return tools.Deps{}, errors.New("stdio requires connection.tokenEnv to name the GitLab credential environment variable")

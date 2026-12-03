@@ -86,25 +86,15 @@ func v2Decide(e *Effective, d v2Decision) (bool, string) {
 	return true, ""
 }
 
-// TestParseSingleSchema: there is exactly one supported schema. Retired v1
-// files are rejected with their migration path; anything else is rejected
-// without guessing.
+// TestParseSingleSchema: schema 2 is the canonical format and the version
+// gate dispatches before the field walk — version 1 goes to the retired
+// parser (v1_test.go) and anything else is rejected without guessing.
 func TestParseSingleSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		doc     string
 		wantErr string
 	}{
-		{
-			name:    "retired v1 file names the migration",
-			doc:     "schemaVersion: 1\ngitlab: {origin: \"https://g.internal\", tokenEnv: T}\nprojects: [{id: a/b}]",
-			wantErr: "schemaVersion: 1: schemaVersion 1 is retired",
-		},
-		{
-			name:    "migration hint names the renames",
-			doc:     "schemaVersion: 1",
-			wantErr: "targets.permitted to targets.allowed",
-		},
 		{
 			name:    "unknown version",
 			doc:     "schemaVersion: 99\nprofile: stdio\nconnection: {gitlabUrl: https://g.internal}",

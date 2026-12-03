@@ -300,6 +300,15 @@ The proposed PRD ticket IDs below come from the config, policy and setup PRD
   and the retired-v1 dispatch test was replaced by the migration-hint
   rejection test (`TestParseSingleSchema`). The empty-list difference is now
   v2-only behavior (`TestV2EmptyOperationsDeny`).
+- **Addendum (2026-12-03, v1 accepted for migration).** The maintainer
+  restored the PRD's dual-schema scope for this release: schema 2 stays
+  canonical, and the deprecated schema 1 layout is parsed again for migration
+  with its original semantics and revision (`internal/config/v1.go`), so an
+  existing v1 deployment does not break on upgrade and the
+  integrationBranch→targets.default hazard cannot hit an unchanged file. The
+  v2 examples stay canonical; the migration guide documents the mapping
+  (including `defaults.integrationBranch` → `policy.defaults.targets.default`,
+  whose silent `main` fallback the guide now warns about).
 
 ### CFG-02 · Parse and resolve strict v2 YAML and JSON
 
@@ -346,6 +355,21 @@ The proposed PRD ticket IDs below come from the config, policy and setup PRD
   remaining runtime work; open gaps at the time: CLI commands (CFG-04, since
   delivered), migration preview (CFG-05, since superseded), shared pilot
   qualification (CFG-06, still open).
+- **Addendum (2026-12-03, v1 parser restored for migration).** The version
+  gate dispatches again: an unquoted `1` goes to `parseV1` (strict
+  `KnownFields` decode, the original validation errors, and v1 resolution
+  semantics including empty-operations-inherits-baseline), `2` to the v2
+  walker, anything else rejected. The v1 conversion builds the unified
+  `Effective` model (implied `stdio` profile, `LegacySchema` marker) and
+  computes the revision with the original v1 algorithm, so an unchanged v1
+  file keeps its revision and outstanding approvals stay valid; migrating to
+  a schema 2 file moves the revision by design. Executed:
+  `internal/config/v1_test.go` (acceptance, rejection table, resolve,
+  redaction), `TestV1RevisionMatchesTheOriginalAlgorithm` as the golden
+  proof that the digest is byte-identical with the retired loader,
+  `TestV1IntegrationBranchSeedsDefaultTarget` for the migration mapping,
+  and `TestV1EmptyOperationsInheritBaseline` for the inherited-baseline
+  divergence from v2. `mise run check`, `mise run test` (race) green.
 
 ### CFG-03 · Wire profile and effective policy into real launch paths
 
@@ -379,6 +403,20 @@ The proposed PRD ticket IDs below come from the config, policy and setup PRD
   approval and workday regressions pass under the unified model
   (`mise run test` race green). Gap: live pilot qualification with two real
   identities stays CFG-06.
+- **Addendum (2026-12-03, shared-review identity).** Schema 2 shared-review
+  is strictly per-user: the parser now rejects `connection.tokenEnv` under
+  the profile (the editor schema carries the same rule), so the handler's
+  service-token branch is unreachable from a v2 policy and a missing gateway
+  credential fails closed with 403
+  (`TestSharedHTTPGitLabCredentials`). The retired schema 1 layout keeps its
+  historical service-credential precedence on `serve-http` and every entry
+  point prints a deprecation warning naming the identity consequence
+  (`TestSharedHTTPPolicyGate`,
+  `TestLegacySharedHTTPKeepsServiceCredentialPrecedence`); `validate` and
+  `doctor` label the legacy file and its implied profile. Workflow prompts
+  now route through the capability gate like every read tool, and the
+  regression test counts GitLab API calls to prove a paused
+  (`operations: []`) project makes none (`TestPromptsDenyPausedProject`).
 
 ### CFG-04 · Ship init, machine-readable validate, and offline doctor
 
@@ -425,6 +463,12 @@ rejected at load with its full rename list
 second parser alive only to preview conversions would reintroduce the
 dual-schema surface the decision removed. Activation always stays with the
 normal validate → diff → restart rollout.
+- **Addendum (2026-12-03, v1 parser restored).** With schema 1 parsing again
+  for migration, the rationale above no longer holds — but the conclusion
+  does: no preview command is needed, because a v1 file keeps parsing with
+  its own semantics and revision, so an operator can diff the effective
+  policy directly. Migration stays a validate → diff → restart rollout, and
+  pending v1 approvals intentionally expire at the v1→v2 revision switch.
 
 ## Sources and handoff
 

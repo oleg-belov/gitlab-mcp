@@ -148,6 +148,162 @@ policy:
 	}
 }
 
+// TestSharedHTTPPolicyGate: serve-http accepts the shared-review profile and
+// the retired schema 1 layout, and refuses write operations on both paths.
+func TestSharedHTTPPolicyGate(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		policy  string
+		wantErr string
+	}{
+		{
+			name: "shared-review accepted",
+			policy: `
+schemaVersion: 2
+profile: shared-review
+connection: {gitlabUrl: "https://gitlab.example.internal"}
+policy:
+  defaults: {operations: [read]}
+  projects: {org/repo: {}}
+`,
+		},
+		{
+			name: "retired schema 1 accepted for migration",
+			policy: `
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_SERVICE_TOKEN
+defaults: {permittedOperations: [read]}
+projects: [{id: org/repo}]
+`,
+		},
+		{
+			name: "other profiles refused",
+			policy: `
+schemaVersion: 2
+profile: stdio
+connection: {gitlabUrl: "https://gitlab.example.internal", tokenEnv: GITLAB_MCP_TOKEN}
+policy:
+  defaults: {operations: [read]}
+  projects: {org/repo: {}}
+`,
+			wantErr: "requires profile: shared-review",
+		},
+		{
+			name: "schema 2 write operations refused",
+			policy: `
+schemaVersion: 2
+profile: shared-review
+connection: {gitlabUrl: "https://gitlab.example.internal"}
+policy:
+  defaults: {operations: [read, comment]}
+  projects: {org/repo: {}}
+`,
+			wantErr: "serve-http is read-only",
+		},
+		{
+			name: "schema 1 write operations refused",
+			policy: `
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_SERVICE_TOKEN
+defaults: {permittedOperations: [read, comment]}
+projects: [{id: org/repo}]
+`,
+			wantErr: "serve-http is read-only",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eff, err := config.Parse([]byte(tt.policy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = requireSharedReadPolicy(eff)
+			if tt.wantErr == "" && err != nil {
+				t.Fatalf("policy must be accepted, got: %v", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("error %v does not contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestLegacySharedHTTPKeepsServiceCredentialPrecedence: the retired schema 1
+// layout keeps its historical serve-http behavior — a configured service
+// credential is preferred and the gateway header is the fallback — until the
+// operator migrates to schema 2 shared-review. No caller's identity changes
+// silently on the legacy path.
+func TestLegacySharedHTTPKeepsServiceCredentialPrecedence(t *testing.T) {
+	policy, err := config.Parse([]byte(`
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_SERVICE_TOKEN
+defaults: {permittedOperations: [read]}
+projects: [{id: org/repo}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitlabServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if credential != "service-gitlab" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v4/personal_access_tokens/self":
+			_, _ = w.Write([]byte(`{"id":1,"user_id":2,"scopes":["api"]}`))
+			return
+		case "/api/v4/projects/org/repo":
+			_, _ = w.Write([]byte(`{"permissions":{"project_access":{"access_level":30}}}`))
+			return
+		case "/api/v4/projects/org/repo/repository/branches":
+			_, _ = w.Write([]byte(`[{"name":"service"}]`))
+			return
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+	}))
+	t.Cleanup(gitlabServer.Close)
+	gitlabClient, err := gitlab.New(gitlab.Options{
+		Origin: gitlabServer.URL,
+		CACert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gitlabServer.Certificate().Raw}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server, gateway := startGatewayTestServer(t, newHTTPHandler(policy, gitlabClient, "service-gitlab"))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "gateway-fixture", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: gateway},
+		DisableStandaloneSSE: true, MaxRetries: -1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	params := &mcp.CallToolParams{Name: "list_branches", Arguments: map[string]string{"project": "org/repo"}}
+	for _, caller := range []string{"alice-gitlab", "bob-gitlab"} {
+		gateway.token.Store(caller)
+		result, err := session.CallTool(ctx, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := jsonString(result.StructuredContent)
+		if result.IsError || !strings.Contains(out, `"names":["service"]`) {
+			t.Fatalf("legacy serve-http must keep serving the configured service credential, got %+v", result)
+		}
+	}
+}
+
 func startGatewayTestServer(t *testing.T, handler http.Handler) (*httptest.Server, *gatewayTestTransport) {
 	t.Helper()
 	public, key, err := ed25519.GenerateKey(rand.Reader)

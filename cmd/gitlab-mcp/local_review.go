@@ -66,10 +66,15 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 	if err != nil {
 		return err
 	}
-	// The local launcher paths honor only the local-review profile: a policy
-	// that declares another profile is refused rather than guessed.
-	if eff.Profile != config.ProfileLocalReview {
+	// The local launcher paths honor the local-review profile and, for
+	// migration, the retired schema 1 layout (which predates profiles): a
+	// policy on the wrong entry point is refused rather than guessed.
+	if !eff.LegacySchema() && eff.Profile != config.ProfileLocalReview {
 		return fmt.Errorf("%s requires profile: local-review; this policy declares %q", mode, eff.Profile)
+	}
+	if eff.LegacySchema() {
+		warnLegacySchema(eff, mode,
+			"one readable project and an unset tokenEnv stay required; migrate to profile local-review")
 	}
 	if len(eff.Projects) != 1 || eff.Connection.TokenEnv != "" || !eff.Projects[0].Allows(config.OpRead) {
 		return fmt.Errorf("%s requires one readable project and an unset connection.tokenEnv", mode)

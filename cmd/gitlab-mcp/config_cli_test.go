@@ -181,11 +181,11 @@ policy:
 		t.Fatal("unknown format must fail")
 	}
 	bad := filepath.Join(t.TempDir(), "bad.yaml")
-	if err := os.WriteFile(bad, []byte("schemaVersion: 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(bad, []byte("schemaVersion: 99\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err = validateConfigured(bad, "text")
-	if err == nil || !strings.Contains(err.Error(), "retired") {
+	if err == nil || !strings.Contains(err.Error(), "unsupported schemaVersion 99") {
 		t.Fatalf("invalid config error = %v", err)
 	}
 }
@@ -256,5 +256,60 @@ connection: {gitlabUrl: https://g.internal}
 	}
 	if !strings.Contains(out, "docs/runbooks/local-review.md") {
 		t.Fatalf("local next step missing:\n%s", out)
+	}
+
+	// A retired schema 1 file reports its implied profile as legacy, not as
+	// a deliberate stdio choice, and keeps its own revision.
+	legacy, err := config.Parse([]byte(`
+schemaVersion: 1
+gitlab:
+  origin: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_TOKEN
+defaults:
+  integrationBranch: release/18.6
+projects:
+  - id: platform/api
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = doctorReport(legacy, true)
+	for _, want := range []string{
+		"schema:             1",
+		"profile:            stdio (implied by the deprecated schema 1 layout",
+		"token env:          GITLAB_MCP_TOKEN (set: true)",
+		"project platform/api: operations [read], target release/18.6",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("legacy doctor report missing %q:\n%s", want, out)
+		}
+	}
+
+	legacyPath := filepath.Join(t.TempDir(), "legacy.yaml")
+	if err := os.WriteFile(legacyPath, []byte(`
+schemaVersion: 1
+gitlab: {origin: "https://gitlab.example.internal", tokenEnv: GITLAB_MCP_TOKEN}
+defaults: {integrationBranch: release/18.6}
+projects: [{id: platform/api}]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	textOut, err := validateConfigured(legacyPath, "text")
+	if err != nil {
+		t.Fatalf("legacy validate: %v", err)
+	}
+	if !strings.Contains(textOut, "deprecated schema 1 layout") || !strings.Contains(textOut, "integrationBranch") {
+		t.Fatalf("legacy validate must carry the deprecation note and the integrationBranch mapping:\n%s", textOut)
+	}
+	jsonOut, err := validateConfigured(legacyPath, "json")
+	if err != nil {
+		t.Fatalf("legacy validate json: %v", err)
+	}
+	var ls config.Summary
+	if err := json.Unmarshal([]byte(jsonOut), &ls); err != nil {
+		t.Fatalf("legacy json summary: %v", err)
+	}
+	if !ls.DeprecatedSchema || ls.SchemaVersion != 1 {
+		t.Fatalf("legacy json summary wrong: %+v", ls)
 	}
 }

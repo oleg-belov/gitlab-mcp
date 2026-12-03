@@ -68,9 +68,10 @@ and GitLab project permissions are applied for each request.
 
 ## Last verified
 
-2026-12-01 · Local Go HTTPS fixtures and the built CLI · Mutual TLS, separate
-request credentials, server credential precedence, missing credential denial,
-and read-only tool registration exercised. The built CLI started without a
-server token, initialized MCP over mutual TLS, and shut down cleanly.
-Organization OAuth gateway and live GitLab deployment qualification are tracked
+2026-12-03 · Local Go HTTPS fixtures and the built CLI · Mutual TLS, strict
+per-user schema 2 credentials (a service token cannot parse under
+`shared-review`; a missing gateway credential is a 403), the preserved
+schema 1 service-credential precedence on the legacy path, and read-only tool
+registration exercised. Organization OAuth gateway and live GitLab deployment
+qualification are tracked
 in [GLM-18](../backlog/README.md#glm-18--serve-shared-https-review-with-user-credentials).

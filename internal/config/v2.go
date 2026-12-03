@@ -77,12 +77,14 @@ var (
 	}
 )
 
-// v1MigrationHint is the actionable migration path for files in the retired
-// v1 layout. There is no v1 parser anymore: a v1 file is rejected, never
-// guessed into a v2 interpretation.
-const v1MigrationHint = "schemaVersion 1 is retired; this release reads schema 2 only. " +
+// V1MigrationHint is the actionable migration path from the retired v1
+// layout, which this release still parses for migration (v1.go) but no
+// longer accepts as the canonical format. Diagnostics and the CLI deprecation
+// note carry it so the move to schema 2 stays a deliberate, complete edit.
+const V1MigrationHint = "schemaVersion 1 is deprecated; schema 2 is the canonical format this release writes and qualifies (version 1 stays readable for migration). " +
 	"Migrate: set schemaVersion: 2 and add a profile (stdio, local-review or shared-review); " +
 	"move gitlab.* to connection.* with origin renamed to gitlabUrl; " +
+	"move defaults.integrationBranch to policy.defaults.targets.default (dropping it silently targets main); " +
 	"turn the projects list into a map keyed by exact project path; " +
 	"rename permittedOperations to operations and targets.permitted to targets.allowed; " +
 	"move templates.mrTemplate/mrTemplateRef to workflow.projects.<id>"
@@ -264,10 +266,14 @@ func parse(raw []byte) (*Effective, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, errors.New("config: the top level must be a mapping of schema fields")
 	}
-	// The version gate runs before the field walk: a retired-format file
-	// gets its migration hint, not an unknown-key error.
-	if err := checkSchemaVersion(topLevelValue(root, "schemaVersion")); err != nil {
+	// The version gate runs before the field walk: a retired-format file is
+	// dispatched to its own parser instead of an unknown-key error.
+	version, err := schemaVersion(topLevelValue(root, "schemaVersion"))
+	if err != nil {
 		return nil, err
+	}
+	if version == v1SchemaVersion {
+		return parseV1(raw)
 	}
 
 	fields, err := mappingFields("", root, 1, topLevelKeys)
@@ -494,26 +500,24 @@ func parse(raw []byte) (*Effective, error) {
 	return e, nil
 }
 
-// checkSchemaVersion enforces the single supported schema version and points
-// retired v1 files at their migration path.
-func checkSchemaVersion(n *yaml.Node) error {
+// schemaVersion reads the unquoted schemaVersion integer and decides the
+// parser: 1 dispatches to the retired-layout parser (v1.go), 2 continues the
+// v2 field walk, anything else is rejected without guessing.
+func schemaVersion(n *yaml.Node) (int, error) {
 	if n == nil {
-		return pathErrorf("schemaVersion", "is required; set the unquoted integer %d", SupportedSchemaVersion)
+		return 0, pathErrorf("schemaVersion", "is required; set the unquoted integer %d", SupportedSchemaVersion)
 	}
 	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
-		return pathErrorf("schemaVersion", "must be the unquoted integer %d, got %s", SupportedSchemaVersion, describeNode(n))
+		return 0, pathErrorf("schemaVersion", "must be the unquoted integer %d, got %s", SupportedSchemaVersion, describeNode(n))
 	}
 	v, err := strconv.Atoi(n.Value)
 	if err != nil {
-		return pathErrorf("schemaVersion", "must be the unquoted integer %d", SupportedSchemaVersion)
+		return 0, pathErrorf("schemaVersion", "must be the unquoted integer %d", SupportedSchemaVersion)
 	}
-	if v == 1 {
-		return pathErrorf("schemaVersion", "1: %s", v1MigrationHint)
+	if v != SupportedSchemaVersion && v != v1SchemaVersion {
+		return 0, fmt.Errorf("config: unsupported schemaVersion %d (supported: %d)", v, SupportedSchemaVersion)
 	}
-	if v != SupportedSchemaVersion {
-		return fmt.Errorf("config: unsupported schemaVersion %d (supported: %d)", v, SupportedSchemaVersion)
-	}
-	return nil
+	return v, nil
 }
 
 // topLevelValue returns the value node of the first mapping entry with the
@@ -825,15 +829,18 @@ func computeRevision(e *Effective) (string, error) {
 // report. It contains no secret values: the token appears only as the
 // environment variable name.
 type Summary struct {
-	SchemaVersion    int          `json:"schemaVersion"`
-	Revision         string       `json:"revision"`
-	Profile          string       `json:"profile"`
-	CredentialSource string       `json:"credentialSource"`
-	GitlabOrigin     string       `json:"gitlabOrigin"`
-	PathPrefix       string       `json:"pathPrefix,omitempty"`
-	TokenEnv         string       `json:"tokenEnv,omitempty"`
-	TokenEnvSet      bool         `json:"tokenEnvSet"`
-	ReviewPrompt     string       `json:"reviewPrompt,omitempty"`
+	SchemaVersion    int    `json:"schemaVersion"`
+	Revision         string `json:"revision"`
+	Profile          string `json:"profile"`
+	CredentialSource string `json:"credentialSource"`
+	GitlabOrigin     string `json:"gitlabOrigin"`
+	PathPrefix       string `json:"pathPrefix,omitempty"`
+	TokenEnv         string `json:"tokenEnv,omitempty"`
+	TokenEnvSet      bool   `json:"tokenEnvSet"`
+	ReviewPrompt     string `json:"reviewPrompt,omitempty"`
+	// DeprecatedSchema marks a policy parsed from the retired schema 1
+	// layout, which stays accepted for migration this release.
+	DeprecatedSchema bool         `json:"deprecatedSchema,omitempty"`
 	Projects         []ProjectSum `json:"projects"`
 }
 
@@ -868,6 +875,7 @@ func (e *Effective) Summarize() Summary {
 		TokenEnv:         e.Connection.TokenEnv,
 		TokenEnvSet:      os.Getenv(e.Connection.TokenEnv) != "",
 		ReviewPrompt:     e.Workflow.ReviewPrompt,
+		DeprecatedSchema: e.LegacySchema(),
 	}
 	for _, p := range e.Projects {
 		s.Projects = append(s.Projects, ProjectSum{
