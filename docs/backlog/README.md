@@ -20,6 +20,7 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 | [Follow-on · Publish local commits](#follow-on--publish-local-commits) | GLM-17 | An operator hands off a specific local commit through a qualified, scoped import and approves its first push to an allowed feature branch. |
 | [Follow-on · Shared HTTPS review](#follow-on--shared-https-review) | GLM-18 | A qualified organization gateway exposes read tools using a server token or authenticated user delegation. |
 | [Follow-on · Local Keychain approval](#follow-on--local-keychain-approval) | GLM-19 | A local MCP client reviews one GitLab project after native Keychain confirmation. |
+| [Follow-on · Config-first policy](#follow-on--config-first-policy) | CFG-01–07 | A v2 config drives a review launch path with identical resolved behavior in YAML and JSON (CFG-03), `init`/`validate`/`doctor` report schema, profile, credential source and provenance (CFG-04), a lossless v1 migration preview exists without activation (CFG-05), and the shared read-only pilot is qualified with rollback evidence (CFG-06). |
 
 ## M0 · Public project foundation
 
@@ -260,6 +261,62 @@ The workspace started empty. All tasks are open and role owners are proposed. St
   arguments and connection. Codex desktop and the Docker workday completed
   native accept and decline on MCP `2026-07-28`, and execution sent the
   approved inline comment once to the HTTPS fixture.
+## Follow-on · Config-first policy
+
+The proposed PRD ticket IDs below come from the config, policy and setup PRD
+(2026-12-03). The first two are delivered; the rest record the accepted scope.
+
+### CFG-01 · Lock the config contract and compatibility fixtures
+
+**Owner:** Go runtime maintainer. **Depends on:** None.
+
+- **Work.** Document the v2 profiles, precedence, field schema and intentional
+  limits in the configuration reference; ship equivalent YAML/JSON fixtures for
+  the contract examples plus the legacy v1 fixtures, with an executable
+  expected-decision matrix. No production behavior changes.
+- **Acceptance.** The examples resolve to documented outcomes for inherited
+  defaults, an added branch, explicit empty operations and an unlisted project;
+  tests and fixtures distinguish v1 empty-list inheritance from v2 denial.
+- **Evidence (2026-12-03, `feature/config-policy-v2`).**
+  [docs/config/reference.md](../config/reference.md) gains the schema-v2
+  section (profiles, fields, resolution and denial rules, the Example B
+  decision matrix, deliberate v1→v2 differences, v2 revision semantics,
+  fixture links). Fixtures: `examples/config/v2-minimal-local.yaml`,
+  `examples/config/v2-shared-pilot.yaml` and its `.json` twin. Tests
+  (`internal/config/v2_test.go`): `TestV2ExampleFixturesLoadAndDecide` proves
+  the matrix from the shipped files in both formats (one shared revision);
+  `TestV2LegacyFixturesDispatchToV1` keeps `organization.yaml` and
+  `organization-override.yaml` on the v1 parser;
+  `TestV2EmptyOperationsDenyWhileV1Inherits` pins the empty-list difference.
+  Gap: the examples are not yet launchable — profile wiring is CFG-03.
+
+### CFG-02 · Parse and resolve strict v2 YAML and JSON
+
+**Owner:** Go runtime maintainer. **Depends on:** CFG-01.
+
+- **Work.** Add schema dispatch, one typed normalized model, defensive
+  validation, source provenance and a deterministic v2 revision. Keep the v1
+  parser and resolver intact; bound parsing; emit path-specific, redacted
+  errors.
+- **Acceptance.** Equivalent YAML and JSON produce identical behavior and
+  revision; semantic edits move the revision and cosmetic ones do not;
+  unknown keys, duplicates, malformed refs, scalar type drift, nulls, wrong
+  schema, prohibited YAML constructs and write operations under either v2
+  profile fail; existing v1 tests pass unchanged.
+- **Evidence (2026-12-03, `feature/config-policy-v2`).**
+  `internal/config/v2.go`: `ParsePolicy`/`LoadPolicy` dispatch on
+  schemaVersion — v1 to the untouched legacy parser, v2 to a strict node-tree
+  walker, other versions rejected. `V2Effective` model with
+  builtin/defaults/project provenance; `policy2-` revision over sorted sets.
+  Executed: YAML/JSON equivalence incl. revision; 33-case rejection table
+  (unknown/duplicate keys, multiple documents, aliases, merge keys, custom
+  tags, nulls, type drift, wildcard paths, malformed refs, orphan workflow
+  keys, and targeted write denial `…exceeds the shared-review profile; remove
+  it. No write-enabled v2 profile is available`); origin errors redact
+  embedded credentials; 256 KiB parse bound; `mise run check` and
+  `mise run test` (race) green with the v1 test file untouched. Gaps:
+  launch-path binding (CFG-03), CLI commands (CFG-04), migration preview
+  (CFG-05).
 
 ## Sources and handoff
 

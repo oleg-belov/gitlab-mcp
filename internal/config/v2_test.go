@@ -551,3 +551,102 @@ func TestV2FileBound(t *testing.T) {
 		t.Fatalf("oversized file error = %v", err)
 	}
 }
+
+// loadV2Fixture loads a fixture file and asserts it dispatches to v2.
+func loadV2Fixture(t *testing.T, path string) *V2Effective {
+	t.Helper()
+	p, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatalf("LoadPolicy(%s): %v", path, err)
+	}
+	if p.V2 == nil {
+		t.Fatalf("%s dispatched to schema %d, want v2", path, p.SchemaVersion)
+	}
+	return p.V2
+}
+
+// v2Decision is one row of the Example B decision matrix.
+type v2Decision struct {
+	project  string
+	target   string // "" resolves the default target
+	op       Operation
+	eligible bool
+	reason   string // unlisted | operations | target when ineligible
+}
+
+// v2Decide evaluates one request against the resolved config policy. GitLab
+// authorization is a separate use-time check and is not exercised here.
+func v2Decide(e *V2Effective, d v2Decision) (bool, string) {
+	p := e.ProjectRules(d.project)
+	if p == nil {
+		return false, "unlisted"
+	}
+	if !p.Allows(d.op) {
+		return false, "operations"
+	}
+	if _, err := e.ResolveTarget(d.project, d.target); err != nil {
+		return false, "target"
+	}
+	return true, ""
+}
+
+// TestV2ExampleFixturesLoadAndDecide keeps the shipped Example A/B fixtures
+// loadable and proves the documented decision matrix, in both formats, from
+// the files an operator would copy.
+func TestV2ExampleFixturesLoadAndDecide(t *testing.T) {
+	minimal := loadV2Fixture(t, "../../examples/config/v2-minimal-local.yaml")
+	if got, _ := v2Decide(minimal, v2Decision{"platform/api", "main", OpRead, true, ""}); !got {
+		t.Fatal("Example A: platform/api read on main must be eligible")
+	}
+	if eligible, reason := v2Decide(minimal, v2Decision{"platform/other", "main", OpRead, false, ""}); eligible || reason != "unlisted" {
+		t.Fatalf("Example A: unlisted project decision = %v/%v", eligible, reason)
+	}
+	if minimal.ProjectRules("platform/api").Allows(OpCreateMR) {
+		t.Fatal("Example A: write must be blocked by the read-only profile")
+	}
+
+	yamlPilot := loadV2Fixture(t, "../../examples/config/v2-shared-pilot.yaml")
+	jsonPilot := loadV2Fixture(t, "../../examples/config/v2-shared-pilot.json")
+	if yamlPilot.Revision != jsonPilot.Revision {
+		t.Fatalf("fixture formats disagree on revision: %s vs %s", yamlPilot.Revision, jsonPilot.Revision)
+	}
+
+	matrix := []v2Decision{
+		{project: "platform/api", target: "main", op: OpRead, eligible: true},
+		{project: "platform/web", target: "release/1.2", op: OpRead, eligible: true},
+		{project: "platform/web", target: "", op: OpRead, eligible: true}, // default stays main
+		{project: "platform/paused", target: "", op: OpRead, reason: "operations"},
+		{project: "platform/new-repo", target: "main", op: OpRead, reason: "unlisted"},
+		{project: "platform/api", target: "main", op: OpCreateMR, reason: "operations"},
+	}
+	for _, d := range matrix {
+		eligible, reason := v2Decide(yamlPilot, d)
+		if eligible != d.eligible || (!eligible && reason != d.reason) {
+			t.Fatalf("matrix %+v = eligible=%v reason=%v", d, eligible, reason)
+		}
+	}
+	if got, _ := yamlPilot.ResolveTarget("platform/web", ""); got != "main" {
+		t.Fatalf("platform/web default target = %q, want main", got)
+	}
+	if yamlPilot.ProjectRules("platform/web").Targets.AllowedSource != SourceProject {
+		t.Fatal("platform/web allowed list must carry project provenance")
+	}
+}
+
+// TestV2LegacyFixturesDispatchToV1: the shipped v1 example and override
+// fixture stay on the v1 parser under the dispatching entry point — a
+// legacy file must not be reinterpreted as v2.
+func TestV2LegacyFixturesDispatchToV1(t *testing.T) {
+	for _, path := range []string{
+		"../../examples/config/organization.yaml",
+		"../../examples/config/organization-override.yaml",
+	} {
+		p, err := LoadPolicy(path)
+		if err != nil {
+			t.Fatalf("LoadPolicy(%s): %v", path, err)
+		}
+		if p.V1 == nil || p.V2 != nil || p.SchemaVersion != 1 {
+			t.Fatalf("%s dispatched wrong: schema=%d v1=%v v2=%v", path, p.SchemaVersion, p.V1 != nil, p.V2 != nil)
+		}
+	}
+}

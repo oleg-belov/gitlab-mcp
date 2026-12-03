@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "profile": "shared-review",
+  "connection": {
+    "gitlabUrl": "https://gitlab.example.internal"
+  },
+  "policy": {
+    "projects": {
+      "platform/api": {},
+      "platform/web": {
+        "targets": {
+          "allowed": ["main", "release/1.2"]
+        }
+      },
+      "platform/paused": {
+        "operations": []
+      }
+    }
+  },
+  "workflow": {
+    "reviewPrompt": "workflow/review.md"
+  }
+}

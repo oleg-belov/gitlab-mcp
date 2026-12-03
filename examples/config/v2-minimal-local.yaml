@@ -1,0 +1,18 @@
+# Example A: minimal local reviewer (schema v2, CFG-01).
+# All names are synthetic placeholders. The local macOS Keychain review
+# launcher supplies the credential to its read-only backend — no credential
+# ever appears in this file, and the policy parser never reads Keychain.
+#
+# Effective result: platform/api is eligible for review reads against main;
+# no other project or operation is granted. GitLab still checks whether the
+# current identity can read the project.
+schemaVersion: 2
+
+profile: local-review
+
+connection:
+  gitlabUrl: https://gitlab.example.internal
+
+policy:
+  projects:
+    platform/api: {}
