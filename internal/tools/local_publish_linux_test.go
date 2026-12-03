@@ -23,6 +23,27 @@ import (
 	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
 )
 
+// localPublishPolicy is a dedicated schema-2 fixture for this Linux-only
+// publish flow. The default target is pinned to master, the fixture remote's
+// only branch; the parse assertion below fails the test instead of letting a
+// schema drift silently retarget publishes to the builtin default.
+const localPublishPolicy = `
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/sandbox:
+      targets:
+        default: master
+        allowed: [master, release/18.5]
+        releaseTarget: release/18.5
+`
+
 func TestLocalPublishThroughMCP(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("native Git required")
@@ -157,13 +178,12 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := strings.NewReplacer(
-		"  tokenEnv: GITLAB_MCP_TOKEN\n", "",
-		"permitted: [main, release/18.5]", "default: master\n      permitted: [master, release/18.5]",
-	).Replace(writesPolicy)
-	eff, err := config.Parse([]byte(policy))
+	eff, err := config.Parse([]byte(localPublishPolicy))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if rules := eff.ProjectRules(project); rules == nil || rules.Targets.Default != "master" {
+		t.Fatalf("fixture policy must resolve the default target to master for %s, got %+v", project, rules)
 	}
 	ledger, err := approval.Open(t.TempDir())
 	if err != nil {
