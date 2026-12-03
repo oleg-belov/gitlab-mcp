@@ -36,68 +36,96 @@ workflow:
   reviewPrompt: workflow/review.md
 `
 
-// parseV2Str parses s and asserts it dispatches to the v2 contract.
-func parseV2Str(t *testing.T, s string) *V2Effective {
+// parseStr parses s and asserts it resolves.
+func parseStr(t *testing.T, s string) *Effective {
 	t.Helper()
-	p, err := ParsePolicy([]byte(s))
+	e, err := Parse([]byte(s))
 	if err != nil {
-		t.Fatalf("ParsePolicy: %v", err)
+		t.Fatalf("Parse: %v", err)
 	}
-	if p.V2 == nil {
-		t.Fatalf("expected v2 dispatch, got schema %d (v1 set: %v)", p.SchemaVersion, p.V1 != nil)
-	}
-	return p.V2
+	return e
 }
 
-// TestParsePolicyDispatch: the entry point routes on schemaVersion — v1 to
-// the legacy parser, v2 to the strict contract, other versions rejected.
-func TestParsePolicyDispatch(t *testing.T) {
-	v1, err := ParsePolicy([]byte(basePolicy))
+// loadFixture loads a fixture file and asserts it resolves as schema 2.
+func loadFixture(t *testing.T, path string) *Effective {
+	t.Helper()
+	e, err := Load(path)
 	if err != nil {
-		t.Fatalf("v1 dispatch: %v", err)
+		t.Fatalf("Load(%s): %v", path, err)
 	}
-	if v1.SchemaVersion != 1 || v1.V1 == nil || v1.V2 != nil {
-		t.Fatalf("v1 dispatch wrong: schema=%d v1=%v v2=%v", v1.SchemaVersion, v1.V1 != nil, v1.V2 != nil)
+	if e.SchemaVersion != SupportedSchemaVersion {
+		t.Fatalf("%s resolved as schema %d, want %d", path, e.SchemaVersion, SupportedSchemaVersion)
 	}
+	return e
+}
 
-	v2 := parseV2Str(t, v2Minimal)
-	if v2.Profile != ProfileLocalReview || len(v2.Projects) != 1 {
-		t.Fatalf("v2 dispatch wrong: %+v", v2)
-	}
+// v2Decision is one row of the Example B decision matrix.
+type v2Decision struct {
+	project  string
+	target   string // "" resolves the default target
+	op       Operation
+	eligible bool
+	reason   string // unlisted | operations | target when ineligible
+}
 
+// v2Decide evaluates one request against the resolved config policy. GitLab
+// authorization is a separate use-time check and is not exercised here.
+func v2Decide(e *Effective, d v2Decision) (bool, string) {
+	p := e.ProjectRules(d.project)
+	if p == nil {
+		return false, "unlisted"
+	}
+	if !p.Allows(d.op) {
+		return false, "operations"
+	}
+	if _, err := e.ResolveTarget(d.project, d.target); err != nil {
+		return false, "target"
+	}
+	return true, ""
+}
+
+// TestParseSingleSchema: there is exactly one supported schema. Retired v1
+// files are rejected with their migration path; anything else is rejected
+// without guessing.
+func TestParseSingleSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		doc     string
 		wantErr string
 	}{
 		{
-			name:    "unknown version",
-			doc:     "schemaVersion: 99\ngitlab: {origin: \"https://g.internal\"}\nprojects: [{id: a/b}]",
-			wantErr: "unsupported schemaVersion 99 (supported: 1, 2)",
+			name:    "retired v1 file names the migration",
+			doc:     "schemaVersion: 1\ngitlab: {origin: \"https://g.internal\", tokenEnv: T}\nprojects: [{id: a/b}]",
+			wantErr: "schemaVersion: 1: schemaVersion 1 is retired",
 		},
 		{
-			name:    "absent version reports the v1 diagnostic",
-			doc:     "gitlab: {origin: \"https://g.internal\"}\nprojects: [{id: a/b}]",
-			wantErr: "unsupported schemaVersion 0",
+			name:    "migration hint names the renames",
+			doc:     "schemaVersion: 1",
+			wantErr: "targets.permitted to targets.allowed",
+		},
+		{
+			name:    "unknown version",
+			doc:     "schemaVersion: 99\nprofile: stdio\nconnection: {gitlabUrl: https://g.internal}",
+			wantErr: "unsupported schemaVersion 99 (supported: 2)",
 		},
 		{
 			name:    "quoted version names the drift",
-			doc:     "schemaVersion: \"2\"\nprofile: local-review\nconnection: {gitlabUrl: https://g.internal}",
+			doc:     "schemaVersion: \"2\"\nprofile: stdio\nconnection: {gitlabUrl: https://g.internal}",
 			wantErr: "schemaVersion: must be the unquoted integer 2",
 		},
 		{
-			name:    "float version names the drift",
-			doc:     "schemaVersion: 2.5\nprofile: local-review\nconnection: {gitlabUrl: https://g.internal}",
-			wantErr: "unquoted integer 2",
+			name:    "absent version is required",
+			doc:     "profile: stdio\nconnection: {gitlabUrl: https://g.internal}",
+			wantErr: "schemaVersion: is required",
 		},
 		{
-			name:    "malformed yaml keeps the v1 decode diagnostic",
-			doc:     "schemaVersion: 1\n\tgitlab: [",
+			name:    "malformed yaml reports the decode failure",
+			doc:     "schemaVersion: 2\n\tgitlab: [",
 			wantErr: "decode",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParsePolicy([]byte(tc.doc))
+			_, err := Parse([]byte(tc.doc))
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error %v does not contain %q", err, tc.wantErr)
 			}
@@ -109,7 +137,7 @@ func TestParsePolicyDispatch(t *testing.T) {
 // main as the sole target, builtin provenance, and the profile's credential
 // source name.
 func TestV2MinimalDefaults(t *testing.T) {
-	e := parseV2Str(t, v2Minimal)
+	e := parseStr(t, v2Minimal)
 
 	if e.CredentialSource != "local launcher credential" {
 		t.Fatalf("credential source = %q", e.CredentialSource)
@@ -131,7 +159,7 @@ func TestV2MinimalDefaults(t *testing.T) {
 		t.Fatalf("revision %q does not carry the v2 prefix", e.Revision)
 	}
 
-	shared := parseV2Str(t, strings.Replace(v2Minimal, "local-review", "shared-review", 1))
+	shared := parseStr(t, strings.Replace(v2Minimal, "local-review", "shared-review", 1))
 	if shared.CredentialSource != "gateway: per-user GitLab credential" {
 		t.Fatalf("shared credential source = %q", shared.CredentialSource)
 	}
@@ -141,7 +169,7 @@ func TestV2MinimalDefaults(t *testing.T) {
 // inherited defaults, the added branch, explicit empty operations, an
 // unlisted project and a blocked write.
 func TestV2ExampleBMatrix(t *testing.T) {
-	e := parseV2Str(t, v2Pilot)
+	e := parseStr(t, v2Pilot)
 
 	if got, err := e.ResolveTarget("platform/api", ""); err != nil || got != "main" {
 		t.Fatalf("platform/api default resolve = %q, %v; want main", got, err)
@@ -165,10 +193,8 @@ func TestV2ExampleBMatrix(t *testing.T) {
 	}
 	for _, id := range []string{"platform/api", "platform/web"} {
 		p := e.ProjectRules(id)
-		for _, op := range []Operation{OpComment, OpWriteBranch, OpCreateMR} {
-			if p.Allows(op) {
-				t.Fatalf("%s allows write operation %q under a review profile", id, op)
-			}
+		if !p.Allows(OpRead) {
+			t.Fatalf("%s must allow reads: %v", id, p.Operations)
 		}
 	}
 	if e.ProjectRules("platform/paused").OperationsSource != SourceProject {
@@ -192,9 +218,8 @@ func TestV2YAMLJSONEquivalent(t *testing.T) {
   },
   "workflow": {"reviewPrompt": "workflow/review.md"}
 }`
-	yamlDoc := v2Pilot
-	a := parseV2Str(t, yamlDoc)
-	b := parseV2Str(t, jsonDoc)
+	a := parseStr(t, v2Pilot)
+	b := parseStr(t, jsonDoc)
 	if !reflect.DeepEqual(a, b) {
 		t.Fatalf("yaml and json diverge:\n%+v\n%+v", a, b)
 	}
@@ -206,7 +231,7 @@ func TestV2YAMLJSONEquivalent(t *testing.T) {
 // TestV2RevisionStability: comments, key order, formatting and equivalent
 // list order keep the revision; semantic changes move it.
 func TestV2RevisionStability(t *testing.T) {
-	a := parseV2Str(t, v2Pilot)
+	a := parseStr(t, v2Pilot)
 
 	cosmetic := `
 # a comment
@@ -216,7 +241,7 @@ schemaVersion: 2
 connection: {gitlabUrl: "https://gitlab.example.internal"}
 policy: {projects: {platform/api: {}, platform/paused: {operations: []}, platform/web: {targets: {allowed: [release/1.2, main]}}}}
 `
-	b := parseV2Str(t, cosmetic)
+	b := parseStr(t, cosmetic)
 	if a.Revision != b.Revision {
 		t.Fatalf("revision changed on a cosmetic edit: %s vs %s", a.Revision, b.Revision)
 	}
@@ -230,7 +255,7 @@ policy: {projects: {platform/api: {}, platform/paused: {operations: []}, platfor
 		"template":     v2Pilot + "  projects:\n    platform/api:\n      mrTemplate: templates/x.md",
 	} {
 		t.Run(name, func(t *testing.T) {
-			moved := parseV2Str(t, doc)
+			moved := parseStr(t, doc)
 			if moved.Revision == a.Revision {
 				t.Fatalf("revision did not move on a semantic change (%s)", name)
 			}
@@ -252,7 +277,7 @@ policy:
     platform/explicit: {operations: [read]}
     platform/inherits: {}
 `
-	e := parseV2Str(t, doc)
+	e := parseStr(t, doc)
 	if got := e.ProjectRules("platform/explicit").OperationsSource; got != SourceProject {
 		t.Fatalf("explicit operations source = %v, want project", got)
 	}
@@ -260,7 +285,7 @@ policy:
 		t.Fatalf("inherited operations source = %v, want defaults", got)
 	}
 
-	builtin := parseV2Str(t, v2Minimal)
+	builtin := parseStr(t, v2Minimal)
 	if got := builtin.ProjectRules("platform/api").OperationsSource; got != SourceBuiltin {
 		t.Fatalf("builtin operations source = %v, want builtin", got)
 	}
@@ -275,7 +300,7 @@ func TestV2WorkflowTemplates(t *testing.T) {
       mrTemplate: .gitlab/merge_request_templates/Default.md
       mrTemplateRef: main
 `
-	e := parseV2Str(t, doc)
+	e := parseStr(t, doc)
 	p := e.ProjectRules("platform/api")
 	if p.MRTemplate != ".gitlab/merge_request_templates/Default.md" || p.MRTemplateRef != "main" {
 		t.Fatalf("workflow templates = %q @ %q", p.MRTemplate, p.MRTemplateRef)
@@ -293,7 +318,7 @@ func TestV2NoProjectsPermitsNothing(t *testing.T) {
 		strings.Replace(v2Minimal, "policy:\n  projects:\n    platform/api: {}\n", "", 1),
 		strings.Replace(v2Minimal, "policy:\n  projects:\n    platform/api: {}\n", "policy:\n  projects: {}\n", 1),
 	} {
-		e := parseV2Str(t, doc)
+		e := parseStr(t, doc)
 		if len(e.Projects) != 0 {
 			t.Fatalf("expected no projects, got %v", e.Projects)
 		}
@@ -309,35 +334,20 @@ func TestV2NoProjectsPermitsNothing(t *testing.T) {
 	}
 }
 
-// TestV2EmptyOperationsDenyWhileV1Inherits pins the deliberate difference:
-// in v1 an explicit empty operations list inherits the baseline; in v2 the
-// same list is an explicit denial.
-func TestV2EmptyOperationsDenyWhileV1Inherits(t *testing.T) {
-	v1Doc := `
-schemaVersion: 1
-gitlab: {origin: "https://g.internal", tokenEnv: T}
-defaults: {permittedOperations: [read, comment]}
-projects: [{id: a/b, permittedOperations: []}]
-`
-	v1, err := Parse([]byte(v1Doc))
-	if err != nil {
-		t.Fatalf("v1 parse: %v", err)
-	}
-	if rules := v1.ProjectRules("a/b"); !rules.Operations[OpComment] {
-		t.Fatalf("v1 empty list must inherit the baseline: %v", rules.Operations)
-	}
-
-	v2Doc := strings.Replace(v2Minimal, "    platform/api: {}", "    platform/api: {operations: []}", 1)
-	v2 := parseV2Str(t, v2Doc)
-	if rules := v2.ProjectRules("platform/api"); rules.Allows(OpRead) {
-		t.Fatalf("v2 empty list must deny: %v", rules.Operations)
+// TestV2EmptyOperationsDeny: an explicit empty operations list denies every
+// operation for the project.
+func TestV2EmptyOperationsDeny(t *testing.T) {
+	doc := strings.Replace(v2Minimal, "    platform/api: {}", "    platform/api: {operations: []}", 1)
+	e := parseStr(t, doc)
+	if rules := e.ProjectRules("platform/api"); rules.Allows(OpRead) {
+		t.Fatalf("empty list must deny: %v", rules.Operations)
 	}
 }
 
 // TestV2Rejects pins the strict-decoding denials: unknown and duplicate
 // keys, multiple documents, aliases, merge keys, custom tags, nulls, type
-// drift, invalid refs, orphan workflow keys, and writes under a review
-// profile. Diagnostics carry the field path and never a credential value.
+// drift, invalid refs, orphan workflow keys, and approval/target conflicts.
+// Diagnostics carry the field path and never a credential value.
 func TestV2Rejects(t *testing.T) {
 	head := "schemaVersion: 2\nprofile: shared-review\n"
 	conn := "connection: {gitlabUrl: https://g.internal}\n"
@@ -352,7 +362,7 @@ func TestV2Rejects(t *testing.T) {
 			wantErr: "adminBypass",
 		},
 		{
-			name:    "v1 field names are not v2 fields",
+			name:    "v1 field names are not schema fields",
 			doc:     "schemaVersion: 2\nprofile: local-review\ngitlab: {origin: https://g.internal}\npolicy: {projects: {a/b: {}}}",
 			wantErr: "gitlab: unknown key",
 		},
@@ -545,7 +555,7 @@ func TestV2Rejects(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParsePolicy([]byte(tc.doc))
+			_, err := Parse([]byte(tc.doc))
 			if err == nil {
 				t.Fatalf("expected error containing %q, got none", tc.wantErr)
 			}
@@ -560,7 +570,7 @@ func TestV2Rejects(t *testing.T) {
 // rejected without echoing the value.
 func TestV2OriginErrorRedactsCredentials(t *testing.T) {
 	doc := "schemaVersion: 2\nprofile: local-review\nconnection: {gitlabUrl: https://operator:glpat-supersecret@g.internal}"
-	_, err := ParsePolicy([]byte(doc))
+	_, err := Parse([]byte(doc))
 	if err == nil {
 		t.Fatal("origin with credentials must be rejected")
 	}
@@ -576,67 +586,26 @@ func TestV2OriginErrorRedactsCredentials(t *testing.T) {
 // stays syntactically valid so the bound itself is what rejects it.
 func TestV2FileBound(t *testing.T) {
 	oversized := v2Minimal + "# " + strings.Repeat("x", maxConfigBytes) + "\n"
-	_, err := ParsePolicy([]byte(oversized))
+	_, err := Parse([]byte(oversized))
 	if err == nil || !strings.Contains(err.Error(), "configuration bound") {
 		t.Fatalf("oversized file error = %v", err)
 	}
-}
-
-// loadV2Fixture loads a fixture file and asserts it dispatches to v2.
-func loadV2Fixture(t *testing.T, path string) *V2Effective {
-	t.Helper()
-	p, err := LoadPolicy(path)
-	if err != nil {
-		t.Fatalf("LoadPolicy(%s): %v", path, err)
-	}
-	if p.V2 == nil {
-		t.Fatalf("%s dispatched to schema %d, want v2", path, p.SchemaVersion)
-	}
-	return p.V2
-}
-
-// v2Decision is one row of the Example B decision matrix.
-type v2Decision struct {
-	project  string
-	target   string // "" resolves the default target
-	op       Operation
-	eligible bool
-	reason   string // unlisted | operations | target when ineligible
-}
-
-// v2Decide evaluates one request against the resolved config policy. GitLab
-// authorization is a separate use-time check and is not exercised here.
-func v2Decide(e *V2Effective, d v2Decision) (bool, string) {
-	p := e.ProjectRules(d.project)
-	if p == nil {
-		return false, "unlisted"
-	}
-	if !p.Allows(d.op) {
-		return false, "operations"
-	}
-	if _, err := e.ResolveTarget(d.project, d.target); err != nil {
-		return false, "target"
-	}
-	return true, ""
 }
 
 // TestV2ExampleFixturesLoadAndDecide keeps the shipped Example A/B fixtures
 // loadable and proves the documented decision matrix, in both formats, from
 // the files an operator would copy.
 func TestV2ExampleFixturesLoadAndDecide(t *testing.T) {
-	minimal := loadV2Fixture(t, "../../examples/config/v2-minimal-local.yaml")
+	minimal := loadFixture(t, "../../examples/config/v2-minimal-local.yaml")
 	if got, _ := v2Decide(minimal, v2Decision{"platform/api", "main", OpRead, true, ""}); !got {
 		t.Fatal("Example A: platform/api read on main must be eligible")
 	}
 	if eligible, reason := v2Decide(minimal, v2Decision{"platform/other", "main", OpRead, false, ""}); eligible || reason != "unlisted" {
 		t.Fatalf("Example A: unlisted project decision = %v/%v", eligible, reason)
 	}
-	if minimal.ProjectRules("platform/api").Allows(OpCreateMR) {
-		t.Fatal("Example A: write must be blocked by the read-only profile")
-	}
 
-	yamlPilot := loadV2Fixture(t, "../../examples/config/v2-shared-pilot.yaml")
-	jsonPilot := loadV2Fixture(t, "../../examples/config/v2-shared-pilot.json")
+	yamlPilot := loadFixture(t, "../../examples/config/v2-shared-pilot.yaml")
+	jsonPilot := loadFixture(t, "../../examples/config/v2-shared-pilot.json")
 	if yamlPilot.Revision != jsonPilot.Revision {
 		t.Fatalf("fixture formats disagree on revision: %s vs %s", yamlPilot.Revision, jsonPilot.Revision)
 	}
@@ -663,21 +632,44 @@ func TestV2ExampleFixturesLoadAndDecide(t *testing.T) {
 	}
 }
 
-// TestV2LegacyFixturesDispatchToV1: the shipped v1 example and override
-// fixture stay on the v1 parser under the dispatching entry point — a
-// legacy file must not be reinterpreted as v2.
-func TestV2LegacyFixturesDispatchToV1(t *testing.T) {
+// TestExampleFilesValid keeps the shipped example policies and the ADR-0001
+// override fixture loadable — a broken example breaks operator onboarding.
+func TestExampleFilesValid(t *testing.T) {
 	for _, path := range []string{
 		"../../examples/config/organization.yaml",
 		"../../examples/config/organization-override.yaml",
 	} {
-		p, err := LoadPolicy(path)
-		if err != nil {
-			t.Fatalf("LoadPolicy(%s): %v", path, err)
-		}
-		if p.V1 == nil || p.V2 != nil || p.SchemaVersion != 1 {
-			t.Fatalf("%s dispatched wrong: schema=%d v1=%v v2=%v", path, p.SchemaVersion, p.V1 != nil, p.V2 != nil)
-		}
+		t.Run(path, func(t *testing.T) {
+			e := loadFixture(t, path)
+			if len(e.Projects) != 2 || e.Revision == "" {
+				t.Fatalf("unexpected effective policy for %s", path)
+			}
+		})
+	}
+}
+
+// TestOverrideFixtureChangesTargetAndTemplate verifies the ADR-0001 fixture
+// contract: exactly a target change and a template change, nothing widened.
+func TestOverrideFixtureChangesTargetAndTemplate(t *testing.T) {
+	base := loadFixture(t, "../../examples/config/organization.yaml")
+	over := loadFixture(t, "../../examples/config/organization-override.yaml")
+	pb := base.ProjectRules("platform/gitlab-mcp-sandbox")
+	po := over.ProjectRules("platform/gitlab-mcp-sandbox")
+	if pb.Targets.Default != "main" || po.Targets.Default != "release/18.6" {
+		t.Fatalf("fixture target change wrong: base=%s override=%s", pb.Targets.Default, po.Targets.Default)
+	}
+	if pb.MRTemplate == po.MRTemplate {
+		t.Fatal("fixture must change the MR template")
+	}
+	if base.Revision == over.Revision {
+		t.Fatal("override fixture must produce a different policy revision")
+	}
+	// nothing widened
+	if len(po.Targets.Allowed) != 1 || po.Targets.Allowed[0] != "release/18.6" {
+		t.Fatalf("override widened allowed targets: %v", po.Targets.Allowed)
+	}
+	if po.RequiredApprovals < pb.RequiredApprovals {
+		t.Fatal("override lowered the approval floor")
 	}
 }
 
@@ -697,7 +689,7 @@ policy:
     platform/full: {}
     platform/narrow: {operations: [read, comment], targets: {allowed: [main, release/18.5, release/18.6], releaseTarget: release/18.5}}
 `
-	e := parseV2Str(t, doc)
+	e := parseStr(t, doc)
 	if e.Profile != ProfileStdio || e.CredentialSource != "environment variable named by connection.tokenEnv" {
 		t.Fatalf("stdio profile resolution wrong: %+v", e)
 	}
@@ -727,11 +719,11 @@ policy:
 
 	// Approvals and the release target are semantic: they move the revision.
 	changed := strings.Replace(doc, "requiredApprovals: 1", "requiredApprovals: 0", 1)
-	if parseV2Str(t, changed).Revision == e.Revision {
+	if parseStr(t, changed).Revision == e.Revision {
 		t.Fatal("revision did not move when the approval floor changed")
 	}
 	changed = strings.Replace(doc, "releaseTarget: release/18.5", "releaseTarget: release/18.6", 1)
-	if parseV2Str(t, changed).Revision == e.Revision {
+	if parseStr(t, changed).Revision == e.Revision {
 		t.Fatal("revision did not move when the release target changed")
 	}
 }
@@ -740,13 +732,85 @@ policy:
 // omitted or unknown profile never guesses one.
 func TestV2ProfileRequired(t *testing.T) {
 	doc := strings.Replace(v2Minimal, "profile: local-review\n", "", 1)
-	_, err := ParsePolicy([]byte(doc))
+	_, err := Parse([]byte(doc))
 	if err == nil || !strings.Contains(err.Error(), "profile: is required") {
 		t.Fatalf("missing profile error = %v", err)
 	}
 	bad := strings.Replace(v2Minimal, "local-review", "serve", 1)
-	_, err = ParsePolicy([]byte(bad))
+	_, err = Parse([]byte(bad))
 	if err == nil || !strings.Contains(err.Error(), "must be stdio, local-review or shared-review") {
 		t.Fatalf("unknown profile error = %v", err)
+	}
+}
+
+// TestExampleStdioPolicy is a complete stdio policy used by summary tests.
+const TestExampleStdioPolicy = `
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_TOKEN
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/gitlab-mcp-sandbox:
+      targets:
+        allowed: [main, release/18.5]
+        releaseTarget: release/18.5
+    platform/legacy-app:
+      operations: [read, comment]
+workflow:
+  reviewPrompt: workflow/review.md
+`
+
+// TestSummaryRedactsToken: the summary carries the env var name and whether
+// it is set, never a token value.
+func TestSummaryRedactsToken(t *testing.T) {
+	t.Setenv("GITLAB_MCP_TOKEN", "glpat-supersecret-value")
+	e := parseStr(t, TestExampleStdioPolicy)
+	s := e.Summarize()
+	if s.TokenEnv != "GITLAB_MCP_TOKEN" || !s.TokenEnvSet {
+		t.Fatalf("summary token env = %q set=%v", s.TokenEnv, s.TokenEnvSet)
+	}
+	if s.Profile != string(ProfileStdio) || s.CredentialSource != e.CredentialSource {
+		t.Fatalf("summary profile/credential = %q/%q", s.Profile, s.CredentialSource)
+	}
+	out := s.GitlabOrigin + s.Revision + s.TokenEnv + s.Profile
+	for _, p := range s.Projects {
+		out += p.ID + p.DefaultTarget + strings.Join(p.Operations, ",")
+	}
+	if strings.Contains(out, "glpat-supersecret-value") {
+		t.Fatal("summary leaked the token value")
+	}
+}
+
+// TestSummaryRender: the rendered report carries profile, credential source,
+// revision and per-project rules and stays redacted.
+func TestSummaryRender(t *testing.T) {
+	t.Setenv("GITLAB_MCP_TOKEN", "glpat-render-secret")
+	e := parseStr(t, TestExampleStdioPolicy)
+	out := e.Summarize().Render()
+	for _, want := range []string{
+		e.Revision, "profile:          stdio",
+		"credential:       environment variable named by connection.tokenEnv",
+		"platform/gitlab-mcp-sandbox", "default target:    main",
+		"release target:    release/18.5", "approvals:         1",
+		"env GITLAB_MCP_TOKEN (set: true)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("rendered summary missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "glpat-render-secret") {
+		t.Fatal("rendered summary leaked the token value")
+	}
+}
+
+// TestLoadMissingFile: a missing config file fails with a useful error.
+func TestLoadMissingFile(t *testing.T) {
+	if _, err := Load(t.TempDir() + "/missing.yaml"); err == nil {
+		t.Fatal("missing file must fail")
 	}
 }

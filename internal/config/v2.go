@@ -1,14 +1,14 @@
-// Schema v2 of the organization policy (config-first contract, CFG-01/CFG-02).
+// Schema v2 — the single organization policy format (CFG-01/CFG-02).
 //
-// v2 is the single policy format. It makes omission, inheritance, explicit
-// denial and unsupported operations distinguishable. The file names a launch
-// profile that fixes the transport and the credential source; the parser
-// accepts every operation name, and each launch entry point refuses a policy
-// whose operations do not match what that entry point can enforce — a
-// mismatched file is rejected, never guessed into another launch mode.
-// Credential values never live in the file: connection.tokenEnv only names
-// the environment variable that carries the GitLab token, and the local
-// profiles keep it unset in favor of their launcher and gateway paths.
+// v2 makes omission, inheritance, explicit denial and unsupported operations
+// distinguishable. The file names a launch profile that fixes the transport
+// and the credential source; the parser accepts every operation name, and
+// each launch entry point refuses a policy whose operations do not match
+// what that entry point can enforce — a mismatched file is rejected, never
+// guessed into another launch mode. Credential values never live in the
+// file: connection.tokenEnv only names the environment variable that
+// carries the GitLab token, and the local profiles keep it unset in favor
+// of their launcher and gateway paths.
 //
 // Parsing is strict by construction: the document is walked as a YAML node
 // tree, so unknown and duplicate keys, multiple documents, explicit nulls,
@@ -35,42 +35,48 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SupportedSchemaVersionV2 is the schema version dispatched to the strict v2
-// contract. v1 keeps its existing parser and resolver unchanged.
-const SupportedSchemaVersionV2 = 2
-
 // maxConfigBytes bounds one configuration file. Policy files are small; the
 // bound keeps a mistaken or hostile input from being parsed at all.
 const maxConfigBytes = 256 << 10 // 256 KiB
 
-// maxSchemaDepth bounds the node-walk recursion. The v2 schema nests at most
-// a handful of levels; the guard keeps the walker safe if the schema ever
+// maxSchemaDepth bounds the node-walk recursion. The schema nests at most a
+// handful of levels; the guard keeps the walker safe if the schema ever
 // grows a recursive section.
 const maxSchemaDepth = 64
 
-// V2Profile is a v2 launch profile. The profile fixes the transport and the
+// v1MigrationHint is the actionable migration path for files in the retired
+// v1 layout. There is no v1 parser anymore: a v1 file is rejected, never
+// guessed into a v2 interpretation.
+const v1MigrationHint = "schemaVersion 1 is retired; this release reads schema 2 only. " +
+	"Migrate: set schemaVersion: 2 and add a profile (stdio, local-review or shared-review); " +
+	"move gitlab.* to connection.* with origin renamed to gitlabUrl; " +
+	"turn the projects list into a map keyed by exact project path; " +
+	"rename permittedOperations to operations and targets.permitted to targets.allowed; " +
+	"move templates.mrTemplate/mrTemplateRef to workflow.projects.<id>"
+
+// Profile is a launch profile. The profile fixes the transport and the
 // credential source; an omitted credential field is never a mode switch, and
-// a v2 file on a mismatched entry point is refused rather than guessed.
-type V2Profile string
+// a policy on a mismatched entry point is refused rather than guessed.
+type Profile string
 
 const (
 	// ProfileStdio launches the direct stdio server: the credential is read
 	// at startup from the environment variable named by
 	// connection.tokenEnv, and staged writes require the operator's
 	// double-opt-in launch flags.
-	ProfileStdio V2Profile = "stdio"
+	ProfileStdio Profile = "stdio"
 	// ProfileLocalReview launches through the local macOS Keychain review
 	// launcher, which supplies a credential to its read-only backend. The
 	// policy parser never reads Keychain.
-	ProfileLocalReview V2Profile = "local-review"
+	ProfileLocalReview Profile = "local-review"
 	// ProfileSharedReview launches through the authenticated shared HTTPS
 	// gateway, which supplies each request's GitLab credential.
-	ProfileSharedReview V2Profile = "shared-review"
+	ProfileSharedReview Profile = "shared-review"
 )
 
 // CredentialSource names where the GitLab credential comes from under the
 // profile, for redacted diagnostics. It never carries a credential value.
-func (p V2Profile) CredentialSource() string {
+func (p Profile) CredentialSource() string {
 	switch p {
 	case ProfileSharedReview:
 		return "gateway: per-user GitLab credential"
@@ -81,27 +87,27 @@ func (p V2Profile) CredentialSource() string {
 	}
 }
 
-// V2Source records where an effective setting came from: the built-in
-// profile ceiling, the organization defaults, or an explicit project
-// override. Diagnostics use it to answer "why does this apply".
-type V2Source string
+// Source records where an effective setting came from: the built-in
+// ceiling, the organization defaults, or an explicit project override.
+// Diagnostics use it to answer "why does this apply".
+type Source string
 
 const (
-	// SourceBuiltin marks a setting resolved from the built-in profile
-	// ceiling because neither the defaults nor the project set it.
-	SourceBuiltin V2Source = "builtin"
+	// SourceBuiltin marks a setting resolved from the built-in ceiling
+	// because neither the defaults nor the project set it.
+	SourceBuiltin Source = "builtin"
 	// SourceDefaults marks a setting resolved from policy.defaults.
-	SourceDefaults V2Source = "defaults"
+	SourceDefaults Source = "defaults"
 	// SourceProject marks a setting explicitly set on one project.
-	SourceProject V2Source = "project"
+	SourceProject Source = "project"
 )
 
-// V2Connection is the resolved connection section. The URL carries no
+// Connection is the resolved connection section. The URL carries no
 // deployment subpath (use PathPrefix), no credentials, and no query or
 // fragment; TLS launch credentials stay outside the policy file. TokenEnv
 // only names the environment variable carrying the GitLab token — the value
 // is loaded separately at serve time and never logged.
-type V2Connection struct {
+type Connection struct {
 	GitlabURL     string
 	PathPrefix    string
 	CACertificate string
@@ -109,27 +115,27 @@ type V2Connection struct {
 	TokenEnv      string
 }
 
-// V2Targets is one resolved target rule. Allowed lists the exact branches a
+// Targets is one resolved target rule. Allowed lists the exact branches a
 // request may select; it is operator-authored policy, not a request-time
 // override and not a way around GitLab permissions. ReleaseTarget is the
 // active release branch for fix-classified work.
-type V2Targets struct {
+type Targets struct {
 	Default             string
 	Allowed             []string
 	ReleaseTarget       string
-	DefaultSource       V2Source
-	AllowedSource       V2Source
-	ReleaseTargetSource V2Source
+	DefaultSource       Source
+	AllowedSource       Source
+	ReleaseTargetSource Source
 }
 
-// V2ProjectRules is the effective rule set for one allowlisted project.
-type V2ProjectRules struct {
+// ProjectRules is the effective rule set for one allowlisted project.
+type ProjectRules struct {
 	ID                string
 	Operations        []Operation // sorted; empty means every operation is denied
-	OperationsSource  V2Source
+	OperationsSource  Source
 	RequiredApprovals int
-	ApprovalsSource   V2Source
-	Targets           V2Targets
+	ApprovalsSource   Source
+	Targets           Targets
 	MRTemplate        string
 	MRTemplateRef     string
 }
@@ -137,38 +143,34 @@ type V2ProjectRules struct {
 // Allows reports whether the resolved policy permits op for the project.
 // An explicit empty operations list denies every operation, and an
 // unlisted project has no rules at all.
-func (p *V2ProjectRules) Allows(op Operation) bool {
-	for _, o := range p.Operations {
-		if o == op {
-			return true
-		}
-	}
-	return false
+func (p *ProjectRules) Allows(op Operation) bool {
+	return containsOp(p.Operations, op)
 }
 
-// V2Workflow carries the resolved workflow presentation settings. Workflow
+// Workflow carries the resolved workflow presentation settings. Workflow
 // settings can affect presentation, never permissions.
-type V2Workflow struct {
+type Workflow struct {
 	ReviewPrompt string
 }
 
-// V2Effective is the resolved v2 policy: the built-in profile ceiling, the
-// config defaults and the project overrides applied and validated. The
-// revision digests the effective rules; diagnostics and later activation
-// bind to it. Approval records never cross schema, profile or runtime
-// boundaries.
-type V2Effective struct {
-	Profile          V2Profile
+// Effective is the resolved policy: the built-in ceiling, the config
+// defaults and the project overrides applied and validated. The revision
+// digests the effective rules; approvals and diagnostics bind to it, so a
+// policy change invalidates outstanding approvals. Approval records never
+// cross schema, profile or runtime boundaries.
+type Effective struct {
+	SchemaVersion    int
+	Profile          Profile
 	CredentialSource string
-	Connection       V2Connection
-	Workflow         V2Workflow
-	Projects         []V2ProjectRules // sorted by ID; empty means no project access
+	Connection       Connection
+	Workflow         Workflow
+	Projects         []ProjectRules // sorted by ID; empty means no project access
 	Revision         string
 }
 
 // ProjectRules returns the effective rules for a project, or nil when the
 // project is not listed. Omission from the policy map is never a grant.
-func (e *V2Effective) ProjectRules(id string) *V2ProjectRules {
+func (e *Effective) ProjectRules(id string) *ProjectRules {
 	for i := range e.Projects {
 		if e.Projects[i].ID == id {
 			return &e.Projects[i]
@@ -179,7 +181,7 @@ func (e *V2Effective) ProjectRules(id string) *V2ProjectRules {
 
 // ResolveTarget picks the target for a request, enforcing the resolved
 // allowed list. An empty request resolves the project's default target.
-func (e *V2Effective) ResolveTarget(projectID, requested string) (string, error) {
+func (e *Effective) ResolveTarget(projectID, requested string) (string, error) {
 	p := e.ProjectRules(projectID)
 	if p == nil {
 		return "", fmt.Errorf("project %q is not in the policy allowlist", projectID)
@@ -194,111 +196,24 @@ func (e *V2Effective) ResolveTarget(projectID, requested string) (string, error)
 	return requested, nil
 }
 
-// Policy is the schema-dispatched parse result: exactly one of V1 or V2 is
-// set. v1 keeps its existing parser, resolver and diagnostics; v2 uses the
-// strict contract in this file.
-type Policy struct {
-	SchemaVersion int
-	V1            *Effective   // set when SchemaVersion is 1
-	V2            *V2Effective // set when SchemaVersion is 2
+// Parse decodes and validates raw organization policy bytes without any
+// GitLab access, so it can run as a preflight command.
+func Parse(raw []byte) (*Effective, error) {
+	return parse(raw)
 }
 
-// ParsePolicy decodes raw organization policy bytes, dispatching on
-// schemaVersion: v1 to the existing parser and resolver, v2 to the strict
-// contract, anything else rejected. Unknown versions never fall through to a
-// guessed interpretation.
-func ParsePolicy(raw []byte) (*Policy, error) {
-	var doc yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(&doc); err != nil {
-		// Shared YAML syntax failure: the v1 parser owns the established
-		// diagnostic for undecodable files.
-		return v1Policy(raw)
-	}
-	ver, peek := peekSchemaVersion(documentRoot(&doc))
-	switch peek {
-	case peekInt:
-		switch ver {
-		case SupportedSchemaVersion:
-			return v1Policy(raw)
-		case SupportedSchemaVersionV2:
-			v2, err := parseV2(raw)
-			if err != nil {
-				return nil, err
-			}
-			return &Policy{SchemaVersion: SupportedSchemaVersionV2, V2: v2}, nil
-		default:
-			return nil, fmt.Errorf("config: unsupported schemaVersion %d (supported: 1, 2)", ver)
-		}
-	case peekMalformed:
-		// A present-but-malformed schemaVersion (a quoted number, a string,
-		// null) gets the strict v2 type diagnostic: scalar type drift is
-		// exactly what v2 must name instead of coercing.
-		if _, err := parseV2(raw); err != nil {
-			return nil, err
-		}
-		return nil, errors.New("config: schemaVersion: must be the unquoted integer 2")
-	default: // peekAbsent: let the v1 path produce its familiar diagnostic
-		return v1Policy(raw)
-	}
-}
-
-// LoadPolicy reads the file at path and dispatches by schemaVersion.
-func LoadPolicy(path string) (*Policy, error) {
+// Load reads the file at path and parses it.
+func Load(path string) (*Effective, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // path comes from the operator flag
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	return ParsePolicy(raw)
+	return Parse(raw)
 }
 
-func v1Policy(raw []byte) (*Policy, error) {
-	e, err := Parse(raw)
-	if err != nil {
-		return nil, err
-	}
-	return &Policy{SchemaVersion: SupportedSchemaVersion, V1: e}, nil
-}
-
-type v2VersionPeek int
-
-const (
-	peekAbsent v2VersionPeek = iota
-	peekInt
-	peekMalformed
-)
-
-// peekSchemaVersion classifies the schemaVersion field of the top-level
-// mapping without decoding the rest of the document.
-func peekSchemaVersion(root *yaml.Node) (int, v2VersionPeek) {
-	if root == nil || root.Kind != yaml.MappingNode {
-		return 0, peekAbsent
-	}
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		k, v := root.Content[i], root.Content[i+1]
-		if k.ShortTag() != "!!str" || k.Value != "schemaVersion" {
-			continue
-		}
-		if v.Kind == yaml.ScalarNode && v.ShortTag() == "!!int" {
-			if n, err := strconv.Atoi(v.Value); err == nil {
-				return n, peekInt
-			}
-		}
-		return 0, peekMalformed
-	}
-	return 0, peekAbsent
-}
-
-func documentRoot(doc *yaml.Node) *yaml.Node {
-	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
-		return doc.Content[0]
-	}
-	return doc
-}
-
-// parseV2 decodes and validates raw bytes against the strict v2 contract and
-// resolves them into the normalized model. It performs no GitLab access.
-func parseV2(raw []byte) (*V2Effective, error) {
+// parse decodes and validates raw bytes against the strict contract and
+// resolves them into the normalized model.
+func parse(raw []byte) (*Effective, error) {
 	if len(raw) > maxConfigBytes {
 		return nil, fmt.Errorf("config: file exceeds the %d byte configuration bound (%d bytes); trim or split it",
 			maxConfigBytes, len(raw))
@@ -316,47 +231,44 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, errors.New("config: the top level must be a mapping of schema fields")
 	}
+	// The version gate runs before the field walk: a retired-format file
+	// gets its migration hint, not an unknown-key error.
+	if err := checkSchemaVersion(topLevelValue(root, "schemaVersion")); err != nil {
+		return nil, err
+	}
 
-	fields, err := v2Fields("", root, 1, map[string]struct{}{
+	fields, err := mappingFields("", root, 1, map[string]struct{}{
 		"schemaVersion": {}, "profile": {}, "connection": {}, "policy": {}, "workflow": {},
 	})
 	if err != nil {
 		return nil, err
 	}
-	if n, ok := fields["schemaVersion"]; ok {
-		if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
-			return nil, v2Errorf("schemaVersion", "must be the unquoted integer 2, got %s", v2Describe(n))
-		}
-		if v, err := strconv.Atoi(n.Value); err != nil || v != SupportedSchemaVersionV2 {
-			return nil, v2Errorf("schemaVersion", "must be the unquoted integer 2")
-		}
-	}
 
-	e := &V2Effective{}
+	e := &Effective{SchemaVersion: SupportedSchemaVersion}
 
 	// profile: required, chooses transport and credential source.
 	pn, ok := fields["profile"]
 	if !ok {
-		return nil, v2Errorf("profile", "is required; set profile: stdio, local-review or shared-review")
+		return nil, pathErrorf("profile", "is required; set profile: stdio, local-review or shared-review")
 	}
-	profileStr, err := v2String("profile", pn)
+	profileStr, err := stringField("profile", pn)
 	if err != nil {
 		return nil, err
 	}
-	switch profile := V2Profile(profileStr); profile {
+	switch profile := Profile(profileStr); profile {
 	case ProfileStdio, ProfileLocalReview, ProfileSharedReview:
 		e.Profile = profile
 	default:
-		return nil, v2Errorf("profile", "must be stdio, local-review or shared-review, got %q", profileStr)
+		return nil, pathErrorf("profile", "must be stdio, local-review or shared-review, got %q", profileStr)
 	}
 	e.CredentialSource = e.Profile.CredentialSource()
 
 	// connection: required; reuses the existing origin trust boundary.
 	cn, ok := fields["connection"]
 	if !ok {
-		return nil, v2Errorf("connection", "is required; add connection.gitlabUrl")
+		return nil, pathErrorf("connection", "is required; add connection.gitlabUrl")
 	}
-	cf, err := v2Fields("connection", cn, 2, map[string]struct{}{
+	cf, err := mappingFields("connection", cn, 2, map[string]struct{}{
 		"gitlabUrl": {}, "pathPrefix": {}, "caCertificate": {}, "proxy": {}, "tokenEnv": {},
 	})
 	if err != nil {
@@ -364,51 +276,51 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	}
 	gun, ok := cf["gitlabUrl"]
 	if !ok {
-		return nil, v2Errorf("connection.gitlabUrl", "is required; set the HTTPS origin of the self-managed GitLab")
+		return nil, pathErrorf("connection.gitlabUrl", "is required; set the HTTPS origin of the self-managed GitLab")
 	}
-	conn := V2Connection{}
-	if conn.GitlabURL, err = v2String("connection.gitlabUrl", gun); err != nil {
+	conn := Connection{}
+	if conn.GitlabURL, err = stringField("connection.gitlabUrl", gun); err != nil {
 		return nil, err
 	}
 	if n, ok := cf["pathPrefix"]; ok {
-		if conn.PathPrefix, err = v2String("connection.pathPrefix", n); err != nil {
+		if conn.PathPrefix, err = stringField("connection.pathPrefix", n); err != nil {
 			return nil, err
 		}
 	}
 	if n, ok := cf["caCertificate"]; ok {
-		if conn.CACertificate, err = v2String("connection.caCertificate", n); err != nil {
+		if conn.CACertificate, err = stringField("connection.caCertificate", n); err != nil {
 			return nil, err
 		}
 	}
 	if n, ok := cf["proxy"]; ok {
-		if conn.Proxy, err = v2String("connection.proxy", n); err != nil {
+		if conn.Proxy, err = stringField("connection.proxy", n); err != nil {
 			return nil, err
 		}
 	}
 	if n, ok := cf["tokenEnv"]; ok {
-		if conn.TokenEnv, err = v2String("connection.tokenEnv", n); err != nil {
+		if conn.TokenEnv, err = stringField("connection.tokenEnv", n); err != nil {
 			return nil, err
 		}
 		if !envVarRe.MatchString(conn.TokenEnv) {
-			return nil, v2Errorf("connection.tokenEnv",
+			return nil, pathErrorf("connection.tokenEnv",
 				"must be an environment variable name (A-Z0-9_); the value itself never appears here")
 		}
 	}
-	if err := validateV2Connection(&conn); err != nil {
+	if err := validateConnection(&conn); err != nil {
 		return nil, err
 	}
 	e.Connection = conn
 
 	// policy: optional; omitted or empty projects permit no project access.
-	defaults := v2BuiltinDefaults()
+	defaults := builtinDefaults()
 	var projectsNode *yaml.Node
 	if pn, ok := fields["policy"]; ok {
-		pf, err := v2Fields("policy", pn, 2, map[string]struct{}{"defaults": {}, "projects": {}})
+		pf, err := mappingFields("policy", pn, 2, map[string]struct{}{"defaults": {}, "projects": {}})
 		if err != nil {
 			return nil, err
 		}
 		if dn, ok := pf["defaults"]; ok {
-			d, err := parseV2Defaults(dn)
+			d, err := parseDefaults(dn)
 			if err != nil {
 				return nil, err
 			}
@@ -424,22 +336,22 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	}
 
 	// workflow: optional presentation settings.
-	var wfProjects []v2Pair
+	var wfProjects []mappingPair
 	if wn, ok := fields["workflow"]; ok {
-		wf, err := v2Fields("workflow", wn, 2, map[string]struct{}{"reviewPrompt": {}, "projects": {}})
+		wf, err := mappingFields("workflow", wn, 2, map[string]struct{}{"reviewPrompt": {}, "projects": {}})
 		if err != nil {
 			return nil, err
 		}
 		if n, ok := wf["reviewPrompt"]; ok {
-			if e.Workflow.ReviewPrompt, err = v2String("workflow.reviewPrompt", n); err != nil {
+			if e.Workflow.ReviewPrompt, err = stringField("workflow.reviewPrompt", n); err != nil {
 				return nil, err
 			}
-			if err := validateV2RepoPath("workflow.reviewPrompt", e.Workflow.ReviewPrompt); err != nil {
+			if err := validateRepoPath("workflow.reviewPrompt", e.Workflow.ReviewPrompt); err != nil {
 				return nil, err
 			}
 		}
 		if n, ok := wf["projects"]; ok {
-			if wfProjects, err = v2Pairs("workflow.projects", n, 3); err != nil {
+			if wfProjects, err = mappingPairs("workflow.projects", n, 3); err != nil {
 				return nil, err
 			}
 		}
@@ -447,9 +359,9 @@ func parseV2(raw []byte) (*V2Effective, error) {
 
 	// projects: map keyed by exact project path; an entry of {} inherits the
 	// resolved defaults and omission from the map is never a grant.
-	projects := map[string]*V2ProjectRules{}
+	projects := map[string]*ProjectRules{}
 	if projectsNode != nil {
-		pairs, err := v2Pairs("policy.projects", projectsNode, 3)
+		pairs, err := mappingPairs("policy.projects", projectsNode, 3)
 		if err != nil {
 			return nil, err
 		}
@@ -457,15 +369,15 @@ func parseV2(raw []byte) (*V2Effective, error) {
 			id := pair.Key
 			path := "policy.projects." + id
 			if !projectRe.MatchString(id) {
-				return nil, v2Errorf(path, "invalid project path; use the exact \"group/project\" path (patterns and wildcards are not part of v2)")
+				return nil, pathErrorf(path, "invalid project path; use the exact \"group/project\" path (patterns and wildcards are not part of the schema)")
 			}
-			pf, err := v2Fields(path, pair.Value, 4, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
+			pf, err := mappingFields(path, pair.Value, 4, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
 			if err != nil {
 				return nil, err
 			}
-			rules := V2ProjectRules{ID: id}
+			rules := ProjectRules{ID: id}
 			if n, ok := pf["operations"]; ok {
-				ops, err := parseV2Operations(path+".operations", n, defaults.ops, defaults.opsSrc)
+				ops, err := parseOperations(path+".operations", n, defaults.ops, defaults.opsSrc)
 				if err != nil {
 					return nil, err
 				}
@@ -474,12 +386,12 @@ func parseV2(raw []byte) (*V2Effective, error) {
 				rules.Operations, rules.OperationsSource = defaults.ops, defaults.opsSrc
 			}
 			if n, ok := pf["requiredApprovals"]; ok {
-				if rules.RequiredApprovals, err = parseV2Approvals(path+".requiredApprovals", n); err != nil {
+				if rules.RequiredApprovals, err = parseApprovals(path+".requiredApprovals", n); err != nil {
 					return nil, err
 				}
 				// A project may not lower the organization floor.
 				if rules.RequiredApprovals < defaults.approvals {
-					return nil, v2Errorf(path+".requiredApprovals",
+					return nil, pathErrorf(path+".requiredApprovals",
 						"%d lowers the organization approval floor of %d; approvals may only increase",
 						rules.RequiredApprovals, defaults.approvals)
 				}
@@ -489,7 +401,7 @@ func parseV2(raw []byte) (*V2Effective, error) {
 			}
 			targets := defaults.targets
 			if tn, ok := pf["targets"]; ok {
-				t, err := parseV2Targets(path+".targets", tn, targets)
+				t, err := parseTargets(path+".targets", tn, targets)
 				if err != nil {
 					return nil, err
 				}
@@ -505,28 +417,28 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	for _, pair := range wfProjects {
 		id, path := pair.Key, "workflow.projects."+pair.Key
 		if _, listed := projects[id]; !listed {
-			return nil, v2Errorf(path, "names a project that is not in policy.projects; add the project to the policy map or remove the workflow entry")
+			return nil, pathErrorf(path, "names a project that is not in policy.projects; add the project to the policy map or remove the workflow entry")
 		}
-		tf, err := v2Fields(path, pair.Value, 4, map[string]struct{}{"mrTemplate": {}, "mrTemplateRef": {}})
+		tf, err := mappingFields(path, pair.Value, 4, map[string]struct{}{"mrTemplate": {}, "mrTemplateRef": {}})
 		if err != nil {
 			return nil, err
 		}
 		if n, ok := tf["mrTemplate"]; ok {
-			v, err := v2String(path+".mrTemplate", n)
+			v, err := stringField(path+".mrTemplate", n)
 			if err != nil {
 				return nil, err
 			}
-			if err := validateV2RepoPath(path+".mrTemplate", v); err != nil {
+			if err := validateRepoPath(path+".mrTemplate", v); err != nil {
 				return nil, err
 			}
 			projects[id].MRTemplate = v
 		}
 		if n, ok := tf["mrTemplateRef"]; ok {
-			v, err := v2String(path+".mrTemplateRef", n)
+			v, err := stringField(path+".mrTemplateRef", n)
 			if err != nil {
 				return nil, err
 			}
-			if err := v2CheckBranch(path+".mrTemplateRef", v); err != nil {
+			if err := checkBranch(path+".mrTemplateRef", v); err != nil {
 				return nil, err
 			}
 			projects[id].MRTemplateRef = v
@@ -538,7 +450,7 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	}
 	sort.Slice(e.Projects, func(i, j int) bool { return e.Projects[i].ID < e.Projects[j].ID })
 
-	rev, err := v2Revision(e)
+	rev, err := computeRevision(e)
 	if err != nil {
 		return nil, fmt.Errorf("config: revision: %w", err)
 	}
@@ -546,77 +458,114 @@ func parseV2(raw []byte) (*V2Effective, error) {
 	return e, nil
 }
 
-// v2ResolvedDefaults is the defaults section after resolution.
-type v2ResolvedDefaults struct {
-	ops          []Operation
-	opsSrc       V2Source
-	approvals    int
-	approvalsSrc V2Source
-	targets      V2Targets // Allowed nil until derived from the resolved default
+// checkSchemaVersion enforces the single supported schema version and points
+// retired v1 files at their migration path.
+func checkSchemaVersion(n *yaml.Node) error {
+	if n == nil {
+		return pathErrorf("schemaVersion", "is required; set the unquoted integer %d", SupportedSchemaVersion)
+	}
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
+		return pathErrorf("schemaVersion", "must be the unquoted integer %d, got %s", SupportedSchemaVersion, describeNode(n))
+	}
+	v, err := strconv.Atoi(n.Value)
+	if err != nil {
+		return pathErrorf("schemaVersion", "must be the unquoted integer %d", SupportedSchemaVersion)
+	}
+	if v == 1 {
+		return pathErrorf("schemaVersion", "1: %s", v1MigrationHint)
+	}
+	if v != SupportedSchemaVersion {
+		return fmt.Errorf("config: unsupported schemaVersion %d (supported: %d)", v, SupportedSchemaVersion)
+	}
+	return nil
 }
 
-// v2BuiltinDefaults is the built-in resolution before any config applies.
-func v2BuiltinDefaults() v2ResolvedDefaults {
-	return v2ResolvedDefaults{
+// topLevelValue returns the value node of the first mapping entry with the
+// given key, or nil. It is used before the full field walk.
+func topLevelValue(root *yaml.Node, key string) *yaml.Node {
+	if root == nil || root.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k := root.Content[i]
+		if k.Kind == yaml.ScalarNode && k.ShortTag() == "!!str" && k.Value == key {
+			return root.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// resolvedDefaults is the defaults section after resolution.
+type resolvedDefaults struct {
+	ops          []Operation
+	opsSrc       Source
+	approvals    int
+	approvalsSrc Source
+	targets      Targets // Allowed nil until derived from the resolved default
+}
+
+// builtinDefaults is the built-in resolution before any config applies.
+func builtinDefaults() resolvedDefaults {
+	return resolvedDefaults{
 		ops:          []Operation{OpRead},
 		opsSrc:       SourceBuiltin,
 		approvals:    0,
 		approvalsSrc: SourceBuiltin,
-		targets:      V2Targets{Default: "main", DefaultSource: SourceBuiltin},
+		targets:      Targets{Default: "main", DefaultSource: SourceBuiltin},
 	}
 }
 
-// parseV2Defaults resolves the defaults section.
-func parseV2Defaults(n *yaml.Node) (*v2ResolvedDefaults, error) {
-	df, err := v2Fields("policy.defaults", n, 3, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
+// parseDefaults resolves the defaults section.
+func parseDefaults(n *yaml.Node) (*resolvedDefaults, error) {
+	df, err := mappingFields("policy.defaults", n, 3, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
 	if err != nil {
 		return nil, err
 	}
-	d := v2BuiltinDefaults()
+	d := builtinDefaults()
 	if on, ok := df["operations"]; ok {
-		ops, err := parseV2Operations("policy.defaults.operations", on, nil, SourceBuiltin)
+		ops, err := parseOperations("policy.defaults.operations", on, nil, SourceBuiltin)
 		if err != nil {
 			return nil, err
 		}
 		d.ops, d.opsSrc = ops, SourceDefaults
 	}
 	if an, ok := df["requiredApprovals"]; ok {
-		if d.approvals, err = parseV2Approvals("policy.defaults.requiredApprovals", an); err != nil {
+		if d.approvals, err = parseApprovals("policy.defaults.requiredApprovals", an); err != nil {
 			return nil, err
 		}
 		d.approvalsSrc = SourceDefaults
 	}
 	if tn, ok := df["targets"]; ok {
-		tf, err := v2Fields("policy.defaults.targets", tn, 4, map[string]struct{}{"default": {}, "allowed": {}})
+		tf, err := mappingFields("policy.defaults.targets", tn, 4, map[string]struct{}{"default": {}, "allowed": {}})
 		if err != nil {
 			return nil, err
 		}
 		if n, ok := tf["default"]; ok {
-			v, err := v2String("policy.defaults.targets.default", n)
+			v, err := stringField("policy.defaults.targets.default", n)
 			if err != nil {
 				return nil, err
 			}
-			if err := v2CheckBranch("policy.defaults.targets.default", v); err != nil {
+			if err := checkBranch("policy.defaults.targets.default", v); err != nil {
 				return nil, err
 			}
 			d.targets.Default, d.targets.DefaultSource = v, SourceDefaults
 		}
 		if n, ok := tf["allowed"]; ok {
-			allowed, err := v2StringList("policy.defaults.targets.allowed", n)
+			allowed, err := stringListField("policy.defaults.targets.allowed", n)
 			if err != nil {
 				return nil, err
 			}
 			if len(allowed) == 0 {
-				return nil, v2Errorf("policy.defaults.targets.allowed",
+				return nil, pathErrorf("policy.defaults.targets.allowed",
 					"must not be an empty list; disable project access through operations or remove the projects")
 			}
 			for _, b := range allowed {
-				if err := v2CheckBranch("policy.defaults.targets.allowed", b); err != nil {
+				if err := checkBranch("policy.defaults.targets.allowed", b); err != nil {
 					return nil, err
 				}
 			}
 			if !contains(allowed, d.targets.Default) {
-				return nil, v2Errorf("policy.defaults.targets.allowed",
+				return nil, pathErrorf("policy.defaults.targets.allowed",
 					"must list the default target %q; add it or change targets.default", d.targets.Default)
 			}
 			d.targets.Allowed, d.targets.AllowedSource = allowed, SourceDefaults
@@ -625,13 +574,12 @@ func parseV2Defaults(n *yaml.Node) (*v2ResolvedDefaults, error) {
 	return &d, nil
 }
 
-// parseV2Operations validates an operations list and, for projects, the
+// parseOperations validates an operations list and, for projects, the
 // organization default. Every operation name is accepted here; the launch
 // entry points refuse policies their transport cannot honor. An explicit
-// empty list denies all operations — that is v2, where the same list in the
-// retired v1 format inherited.
-func parseV2Operations(path string, n *yaml.Node, ceiling []Operation, ceilingSrc V2Source) ([]Operation, error) {
-	list, err := v2StringList(path, n)
+// empty list denies all operations.
+func parseOperations(path string, n *yaml.Node, ceiling []Operation, ceilingSrc Source) ([]Operation, error) {
+	list, err := stringListField(path, n)
 	if err != nil {
 		return nil, err
 	}
@@ -640,10 +588,10 @@ func parseV2Operations(path string, n *yaml.Node, ceiling []Operation, ceilingSr
 	for _, raw := range list {
 		op := Operation(raw)
 		if !validOperation(op) {
-			return nil, v2Errorf(path, "unknown operation %q (recognized names: %v)", raw, AllOperations)
+			return nil, pathErrorf(path, "unknown operation %q (recognized names: %v)", raw, AllOperations)
 		}
 		if seen[op] {
-			return nil, v2Errorf(path, "repeats operation %q; keep one entry", raw)
+			return nil, pathErrorf(path, "repeats operation %q; keep one entry", raw)
 		}
 		seen[op] = true
 		ops = append(ops, op)
@@ -654,7 +602,7 @@ func parseV2Operations(path string, n *yaml.Node, ceiling []Operation, ceilingSr
 	if ceiling != nil {
 		for _, op := range ops {
 			if !containsOp(ceiling, op) {
-				return nil, v2Errorf(path, "%s is not in the organization operations %v (from %s); a project can only narrow the defaults",
+				return nil, pathErrorf(path, "%s is not in the organization operations %v (from %s); a project can only narrow the defaults",
 					op, operationNames(ceiling), ceilingSrc)
 			}
 		}
@@ -662,74 +610,74 @@ func parseV2Operations(path string, n *yaml.Node, ceiling []Operation, ceilingSr
 	return ops, nil
 }
 
-// parseV2Approvals reads one approval count. The approval channel records a
+// parseApprovals reads one approval count. The approval channel records a
 // single operator confirmation and cannot authenticate distinct approvers,
 // so a configured count above 1 would display an enforcement the server
 // cannot perform (GLM-10).
-func parseV2Approvals(path string, n *yaml.Node) (int, error) {
+func parseApprovals(path string, n *yaml.Node) (int, error) {
 	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
-		return 0, v2Errorf(path, "must be an unquoted integer (0 or 1), got %s", v2Describe(n))
+		return 0, pathErrorf(path, "must be an unquoted integer (0 or 1), got %s", describeNode(n))
 	}
 	v, err := strconv.Atoi(n.Value)
 	if err != nil {
-		return 0, v2Errorf(path, "must be an unquoted integer (0 or 1)")
+		return 0, pathErrorf(path, "must be an unquoted integer (0 or 1)")
 	}
 	if v < 0 {
-		return 0, v2Errorf(path, "must be >= 0")
+		return 0, pathErrorf(path, "must be >= 0")
 	}
 	if v > 1 {
-		return 0, v2Errorf(path, "%d exceeds the supported maximum of 1: the approval channel cannot yet authenticate distinct approvers", v)
+		return 0, pathErrorf(path, "%d exceeds the supported maximum of 1: the approval channel cannot yet authenticate distinct approvers", v)
 	}
 	return v, nil
 }
 
-// parseV2Targets resolves one targets section against the inherited rule.
-func parseV2Targets(path string, n *yaml.Node, inherited V2Targets) (*V2Targets, error) {
-	tf, err := v2Fields(path, n, 5, map[string]struct{}{"default": {}, "allowed": {}, "releaseTarget": {}})
+// parseTargets resolves one targets section against the inherited rule.
+func parseTargets(path string, n *yaml.Node, inherited Targets) (*Targets, error) {
+	tf, err := mappingFields(path, n, 5, map[string]struct{}{"default": {}, "allowed": {}, "releaseTarget": {}})
 	if err != nil {
 		return nil, err
 	}
 	t := inherited
 	if n, ok := tf["default"]; ok {
-		v, err := v2String(path+".default", n)
+		v, err := stringField(path+".default", n)
 		if err != nil {
 			return nil, err
 		}
-		if err := v2CheckBranch(path+".default", v); err != nil {
+		if err := checkBranch(path+".default", v); err != nil {
 			return nil, err
 		}
 		t.Default, t.DefaultSource = v, SourceProject
 	}
 	if n, ok := tf["allowed"]; ok {
-		allowed, err := v2StringList(path+".allowed", n)
+		allowed, err := stringListField(path+".allowed", n)
 		if err != nil {
 			return nil, err
 		}
 		if len(allowed) == 0 {
-			return nil, v2Errorf(path+".allowed",
+			return nil, pathErrorf(path+".allowed",
 				"must not be an empty list; deny the project with operations: [] or remove it from the policy map")
 		}
 		for _, b := range allowed {
-			if err := v2CheckBranch(path+".allowed", b); err != nil {
+			if err := checkBranch(path+".allowed", b); err != nil {
 				return nil, err
 			}
 		}
 		t.Allowed, t.AllowedSource = allowed, SourceProject
 	}
 	if !contains(t.Allowed, t.Default) {
-		return nil, v2Errorf(path+".allowed",
+		return nil, pathErrorf(path+".allowed",
 			"must list the default target %q; add it or set targets.default to a listed branch", t.Default)
 	}
 	if n, ok := tf["releaseTarget"]; ok {
-		v, err := v2String(path+".releaseTarget", n)
+		v, err := stringField(path+".releaseTarget", n)
 		if err != nil {
 			return nil, err
 		}
-		if err := v2CheckBranch(path+".releaseTarget", v); err != nil {
+		if err := checkBranch(path+".releaseTarget", v); err != nil {
 			return nil, err
 		}
 		if !contains(t.Allowed, v) {
-			return nil, v2Errorf(path+".releaseTarget",
+			return nil, pathErrorf(path+".releaseTarget",
 				"%q is not in the allowed targets %v; add it to targets.allowed", v, t.Allowed)
 		}
 		t.ReleaseTarget, t.ReleaseTargetSource = v, SourceProject
@@ -737,58 +685,58 @@ func parseV2Targets(path string, n *yaml.Node, inherited V2Targets) (*V2Targets,
 	return &t, nil
 }
 
-// validateV2Connection reuses the existing origin trust rules: HTTPS only, no
-// embedded credentials, query, fragment or deployment subpath, plus the v1
+// validateConnection reuses the existing origin trust rules: HTTPS only, no
+// embedded credentials, query, fragment or deployment subpath, plus the
 // pathPrefix and proxy rules.
-func validateV2Connection(c *V2Connection) error {
+func validateConnection(c *Connection) error {
 	u, err := url.Parse(c.GitlabURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return v2Errorf("connection.gitlabUrl", "must be an https URL, got %q", c.GitlabURL)
+		return pathErrorf("connection.gitlabUrl", "must be an https URL, got %q", c.GitlabURL)
 	}
 	if u.User != nil {
 		// The URL may carry a credential value; never echo it.
-		return v2Errorf("connection.gitlabUrl",
+		return pathErrorf("connection.gitlabUrl",
 			"must not embed credentials; credentials come from the profile's credential source")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return v2Errorf("connection.gitlabUrl", "must not carry query or fragment, got %q", c.GitlabURL)
+		return pathErrorf("connection.gitlabUrl", "must not carry query or fragment, got %q", c.GitlabURL)
 	}
 	if u.Path != "" && u.Path != "/" {
-		return v2Errorf("connection.gitlabUrl",
+		return pathErrorf("connection.gitlabUrl",
 			"must not carry a deployment subpath; move it to connection.pathPrefix")
 	}
 	if c.PathPrefix != "" && (!strings.HasPrefix(c.PathPrefix, "/") || strings.HasSuffix(c.PathPrefix, "/")) {
-		return v2Errorf("connection.pathPrefix", "must start with / and not end with /")
+		return pathErrorf("connection.pathPrefix", "must start with / and not end with /")
 	}
 	if c.Proxy != "" && !strings.HasPrefix(c.Proxy, "http://") {
-		return v2Errorf("connection.proxy", "must be an http:// URL, got %q", c.Proxy)
+		return pathErrorf("connection.proxy", "must be an http:// URL, got %q", c.Proxy)
 	}
 	return nil
 }
 
-// validateV2RepoPath applies the existing repository-relative path rule to
-// workflow references (same shape as the v1 MR template validation).
-func validateV2RepoPath(path, value string) error {
+// validateRepoPath applies the existing repository-relative path rule to
+// workflow references (same shape as the MR template validation).
+func validateRepoPath(path, value string) error {
 	if !templateRe.MatchString(value) || strings.Contains(value, "..") || strings.HasPrefix(value, "/") {
-		return v2Errorf(path, "invalid repository-relative path %q; use a path like workflow/review.md without \"..\" or a leading slash", value)
+		return pathErrorf(path, "invalid repository-relative path %q; use a path like workflow/review.md without \"..\" or a leading slash", value)
 	}
 	return nil
 }
 
-// v2CheckBranch applies the existing ref validation; v2 introduces no second
-// branch syntax.
-func v2CheckBranch(path, branch string) error {
+// checkBranch applies the existing ref validation; the schema introduces no
+// second branch syntax.
+func checkBranch(path, branch string) error {
 	if !branchRe.MatchString(branch) || strings.Contains(branch, "..") || strings.HasSuffix(branch, "/") {
-		return v2Errorf(path, "invalid branch name %q; use a Git ref without wildcards, \"..\" or a trailing slash", branch)
+		return pathErrorf(path, "invalid branch name %q; use a Git ref without wildcards, \"..\" or a trailing slash", branch)
 	}
 	return nil
 }
 
-// v2Revision digests the effective v2 policy. Canonical JSON over sorted
+// computeRevision digests the effective policy. Canonical JSON over sorted
 // sets keeps the revision stable across comments, key order, formatting and
 // equivalent list order; semantic changes move it. The policy2- prefix keeps
-// v2 revisions distinct from hashes of the retired v1 format by construction.
-func v2Revision(e *V2Effective) (string, error) {
+// revisions distinct from hashes of the retired v1 format by construction.
+func computeRevision(e *Effective) (string, error) {
 	type revProject struct {
 		ID                string   `json:"id"`
 		Operations        []string `json:"operations"`
@@ -809,7 +757,7 @@ func v2Revision(e *V2Effective) (string, error) {
 		ReviewPrompt string       `json:"reviewPrompt,omitempty"`
 		Projects     []revProject `json:"projects"`
 	}{
-		Schema:       SupportedSchemaVersionV2,
+		Schema:       SupportedSchemaVersion,
 		Profile:      string(e.Profile),
 		GitlabURL:    e.Connection.GitlabURL,
 		PathPrefix:   e.Connection.PathPrefix,
@@ -837,24 +785,120 @@ func v2Revision(e *V2Effective) (string, error) {
 	return "policy2-" + hex.EncodeToString(sum[:8]), nil
 }
 
+// Summary is a redacted, human- and machine-readable effective policy
+// report. It contains no secret values: the token appears only as the
+// environment variable name.
+type Summary struct {
+	SchemaVersion    int          `json:"schemaVersion"`
+	Revision         string       `json:"revision"`
+	Profile          string       `json:"profile"`
+	CredentialSource string       `json:"credentialSource"`
+	GitlabOrigin     string       `json:"gitlabOrigin"`
+	PathPrefix       string       `json:"pathPrefix,omitempty"`
+	TokenEnv         string       `json:"tokenEnv,omitempty"`
+	TokenEnvSet      bool         `json:"tokenEnvSet"`
+	ReviewPrompt     string       `json:"reviewPrompt,omitempty"`
+	Projects         []ProjectSum `json:"projects"`
+}
+
+// ProjectSum is the redacted per-project view.
+type ProjectSum struct {
+	ID                string   `json:"id"`
+	Operations        []string `json:"operations"`
+	RequiredApprovals int      `json:"requiredApprovals"`
+	DefaultTarget     string   `json:"defaultTarget"`
+	AllowedTargets    []string `json:"allowedTargets"`
+	ReleaseTarget     string   `json:"releaseTarget,omitempty"`
+	MRTemplate        string   `json:"mrTemplate,omitempty"`
+	MRTemplateRef     string   `json:"mrTemplateRef,omitempty"`
+}
+
+// Summarize renders the effective policy for operators. It reports whether
+// the token environment variable is present, never its value.
+func (e *Effective) Summarize() Summary {
+	s := Summary{
+		SchemaVersion:    e.SchemaVersion,
+		Revision:         e.Revision,
+		Profile:          string(e.Profile),
+		CredentialSource: e.CredentialSource,
+		GitlabOrigin:     e.Connection.GitlabURL,
+		PathPrefix:       e.Connection.PathPrefix,
+		TokenEnv:         e.Connection.TokenEnv,
+		TokenEnvSet:      os.Getenv(e.Connection.TokenEnv) != "",
+		ReviewPrompt:     e.Workflow.ReviewPrompt,
+	}
+	for _, p := range e.Projects {
+		s.Projects = append(s.Projects, ProjectSum{
+			ID:                p.ID,
+			Operations:        operationNames(p.Operations),
+			RequiredApprovals: p.RequiredApprovals,
+			DefaultTarget:     p.Targets.Default,
+			AllowedTargets:    sortedCopy(p.Targets.Allowed),
+			ReleaseTarget:     p.Targets.ReleaseTarget,
+			MRTemplate:        p.MRTemplate,
+			MRTemplateRef:     p.MRTemplateRef,
+		})
+	}
+	return s
+}
+
+// Render returns a human-readable, redacted multi-line report of the summary.
+func (s Summary) Render() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "schema:           %d\n", s.SchemaVersion)
+	fmt.Fprintf(&b, "policy revision:  %s\n", s.Revision)
+	fmt.Fprintf(&b, "profile:          %s\n", s.Profile)
+	fmt.Fprintf(&b, "credential:       %s\n", s.CredentialSource)
+	fmt.Fprintf(&b, "gitlab origin:    %s\n", s.GitlabOrigin)
+	if s.PathPrefix != "" {
+		fmt.Fprintf(&b, "path prefix:      %s\n", s.PathPrefix)
+	}
+	if s.TokenEnv == "" {
+		fmt.Fprintln(&b, "token:            none through this file (profile launcher or gateway supplies it)")
+	} else {
+		fmt.Fprintf(&b, "token:            env %s (set: %v)\n", s.TokenEnv, s.TokenEnvSet)
+	}
+	if s.ReviewPrompt != "" {
+		fmt.Fprintf(&b, "review workflow:  %s\n", s.ReviewPrompt)
+	}
+	for _, p := range s.Projects {
+		fmt.Fprintf(&b, "\nproject %s\n", p.ID)
+		fmt.Fprintf(&b, "  default target:    %s\n", p.DefaultTarget)
+		fmt.Fprintf(&b, "  allowed targets:   %v\n", p.AllowedTargets)
+		if p.ReleaseTarget != "" {
+			fmt.Fprintf(&b, "  release target:    %s\n", p.ReleaseTarget)
+		}
+		fmt.Fprintf(&b, "  operations:        %v\n", p.Operations)
+		fmt.Fprintf(&b, "  approvals:         %d\n", p.RequiredApprovals)
+		if p.MRTemplate != "" {
+			ref := p.MRTemplateRef
+			if ref == "" {
+				ref = "(project default branch)"
+			}
+			fmt.Fprintf(&b, "  mr template:       %s @ %s\n", p.MRTemplate, ref)
+		}
+	}
+	return b.String()
+}
+
 // --- strict node-walking helpers -----------------------------------------
 
-type v2Pair struct {
+type mappingPair struct {
 	Key   string
 	Value *yaml.Node
 }
 
-// v2Errorf formats a path-specific error with the config prefix.
-func v2Errorf(path, format string, args ...any) error {
+// pathErrorf formats a path-specific error with the config prefix.
+func pathErrorf(path, format string, args ...any) error {
 	return fmt.Errorf("config: %s: %s", path, fmt.Sprintf(format, args...))
 }
 
-func v2AliasError(path string) error {
-	return v2Errorf(path, "uses a YAML alias; aliases are not part of schema v2, write the value out in full")
+func aliasError(path string) error {
+	return pathErrorf(path, "uses a YAML alias; aliases are not part of the schema, write the value out in full")
 }
 
-// v2Describe names an unexpected node for diagnostics.
-func v2Describe(n *yaml.Node) string {
+// describeNode names an unexpected node for diagnostics.
+func describeNode(n *yaml.Node) string {
 	if n.Kind == yaml.AliasNode {
 		return "an alias"
 	}
@@ -870,116 +914,124 @@ func v2Describe(n *yaml.Node) string {
 	}
 }
 
-// v2Depth guards the walker recursion.
-func v2Depth(depth int) error {
+// checkDepth guards the walker recursion.
+func checkDepth(depth int) error {
 	if depth > maxSchemaDepth {
 		return errors.New("config: configuration nests too deeply")
 	}
 	return nil
 }
 
-// v2Pairs checks n is a string-keyed mapping and returns its entries in file
-// order, rejecting aliases, merge keys, non-string keys and duplicate keys.
-func v2Pairs(path string, n *yaml.Node, depth int) ([]v2Pair, error) {
-	if err := v2Depth(depth); err != nil {
+// mappingPairs checks n is a string-keyed mapping and returns its entries in
+// file order, rejecting aliases, merge keys, non-string keys and duplicate
+// keys.
+func mappingPairs(path string, n *yaml.Node, depth int) ([]mappingPair, error) {
+	if err := checkDepth(depth); err != nil {
 		return nil, err
 	}
 	if n.Kind == yaml.AliasNode {
-		return nil, v2AliasError(path)
+		return nil, aliasError(path)
 	}
 	if n.Kind != yaml.MappingNode {
 		if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null" {
-			return nil, v2Errorf(path, "must not be null; omit the key or provide the section")
+			return nil, pathErrorf(path, "must not be null; omit the key or provide the section")
 		}
-		return nil, v2Errorf(path, "must be a mapping, got %s", v2Describe(n))
+		return nil, pathErrorf(path, "must be a mapping, got %s", describeNode(n))
 	}
 	seen := make(map[string]bool, len(n.Content)/2)
-	pairs := make([]v2Pair, 0, len(n.Content)/2)
+	pairs := make([]mappingPair, 0, len(n.Content)/2)
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		if k.ShortTag() == "!!merge" {
-			return nil, v2Errorf(path, "uses a YAML merge key (\"<<\"); merge keys are not part of schema v2, write the fields out in full")
+			return nil, pathErrorf(path, "uses a YAML merge key (\"<<\"); merge keys are not part of the schema, write the fields out in full")
 		}
 		if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
-			return nil, v2Errorf(path, "mapping keys must be plain strings, got %s", v2Describe(k))
+			return nil, pathErrorf(path, "mapping keys must be plain strings, got %s", describeNode(k))
 		}
 		if seen[k.Value] {
-			return nil, v2Errorf(path, "repeats key %q; keep one entry per key", k.Value)
+			return nil, pathErrorf(path, "repeats key %q; keep one entry per key", k.Value)
 		}
 		seen[k.Value] = true
-		pairs = append(pairs, v2Pair{Key: k.Value, Value: v})
+		pairs = append(pairs, mappingPair{Key: k.Value, Value: v})
 	}
 	return pairs, nil
 }
 
-// v2Fields walks a mapping with a fixed field set, rejecting unknown keys.
-func v2Fields(path string, n *yaml.Node, depth int, allowed map[string]struct{}) (map[string]*yaml.Node, error) {
-	pairs, err := v2Pairs(path, n, depth)
+// mappingFields walks a mapping with a fixed field set, rejecting unknown keys.
+func mappingFields(path string, n *yaml.Node, depth int, allowed map[string]struct{}) (map[string]*yaml.Node, error) {
+	pairs, err := mappingPairs(path, n, depth)
 	if err != nil {
 		return nil, err
 	}
 	fields := make(map[string]*yaml.Node, len(pairs))
 	for _, p := range pairs {
 		if _, ok := allowed[p.Key]; !ok {
-			return nil, v2Errorf(joinField(path, p.Key), "unknown key; remove it (schema v2 fields here: %v)", sortedNames(allowed))
+			return nil, pathErrorf(joinField(path, p.Key), "unknown key; remove it (schema fields here: %v)", sortedNames(allowed))
 		}
 		fields[p.Key] = p.Value
 	}
 	return fields, nil
 }
 
-// v2String reads one string field. Explicit nulls and empty strings are
+// stringField reads one string field. Explicit nulls and empty strings are
 // rejected: omission is the only way to leave an optional field unset.
-func v2String(path string, n *yaml.Node) (string, error) {
+func stringField(path string, n *yaml.Node) (string, error) {
 	if n.Kind == yaml.AliasNode {
-		return "", v2AliasError(path)
+		return "", aliasError(path)
 	}
 	if n.Kind != yaml.ScalarNode {
-		return "", v2Errorf(path, "must be a string, got %s", v2Describe(n))
+		return "", pathErrorf(path, "must be a string, got %s", describeNode(n))
 	}
 	switch n.ShortTag() {
 	case "!!str":
 		if n.Value == "" {
-			return "", v2Errorf(path, "must not be empty; omit the key instead")
+			return "", pathErrorf(path, "must not be empty; omit the key instead")
 		}
 		return n.Value, nil
 	case "!!null":
-		return "", v2Errorf(path, "must not be null; set a value or omit the key")
+		return "", pathErrorf(path, "must not be null; set a value or omit the key")
 	default:
-		return "", v2Errorf(path, "must be a string, got %s", v2Describe(n))
+		return "", pathErrorf(path, "must be a string, got %s", describeNode(n))
 	}
 }
 
-// v2StringList reads one list-of-strings field.
-func v2StringList(path string, n *yaml.Node) ([]string, error) {
+// stringListField reads one list-of-strings field.
+func stringListField(path string, n *yaml.Node) ([]string, error) {
 	if n.Kind == yaml.AliasNode {
-		return nil, v2AliasError(path)
+		return nil, aliasError(path)
 	}
 	if n.Kind != yaml.SequenceNode {
 		if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null" {
-			return nil, v2Errorf(path, "must not be null; write an explicit list or omit the key")
+			return nil, pathErrorf(path, "must not be null; write an explicit list or omit the key")
 		}
-		return nil, v2Errorf(path, "must be a list of strings, got %s", v2Describe(n))
+		return nil, pathErrorf(path, "must be a list of strings, got %s", describeNode(n))
 	}
 	values := make([]string, 0, len(n.Content))
 	seen := make(map[string]bool, len(n.Content))
 	for _, item := range n.Content {
 		if item.Kind == yaml.AliasNode {
-			return nil, v2AliasError(path)
+			return nil, aliasError(path)
 		}
 		if item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" {
-			return nil, v2Errorf(path, "must be a list of strings, got item %s", v2Describe(item))
+			return nil, pathErrorf(path, "must be a list of strings, got item %s", describeNode(item))
 		}
 		if item.Value == "" {
-			return nil, v2Errorf(path, "must not contain empty values")
+			return nil, pathErrorf(path, "must not contain empty values")
 		}
 		if seen[item.Value] {
-			return nil, v2Errorf(path, "repeats %q; keep one entry per value", item.Value)
+			return nil, pathErrorf(path, "repeats %q; keep one entry per value", item.Value)
 		}
 		seen[item.Value] = true
 		values = append(values, item.Value)
 	}
 	return values, nil
+}
+
+func documentRoot(doc *yaml.Node) *yaml.Node {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
+		return doc.Content[0]
+	}
+	return doc
 }
 
 func joinField(path, key string) string {

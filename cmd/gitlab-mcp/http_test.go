@@ -38,10 +38,12 @@ func (g *gatewayTestTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 func TestSharedHTTPGitLabCredentials(t *testing.T) {
 	policy, err := config.Parse([]byte(`
-schemaVersion: 1
-gitlab: {origin: "https://gitlab.example.internal"}
-defaults: {permittedOperations: [read, comment, create_mr, write_branch]}
-projects: [{id: org/repo}]
+schemaVersion: 2
+profile: shared-review
+connection: {gitlabUrl: "https://gitlab.example.internal"}
+policy:
+  defaults: {operations: [read]}
+  projects: {org/repo: {}}
 `))
 	if err != nil {
 		t.Fatal(err)

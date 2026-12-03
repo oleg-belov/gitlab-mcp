@@ -1,31 +1,32 @@
-# Example organization policy for gitlab-mcp (GLM-15).
+# Example organization policy for gitlab-mcp (GLM-15, schema 2).
 # All names are synthetic placeholders — replace them with your deployment's
 # real values. Secrets are never written here: the GitLab token is read from
-# the environment variable named by gitlab.tokenEnv.
-schemaVersion: 1
+# the environment variable named by connection.tokenEnv.
+schemaVersion: 2
 
-gitlab:
-  origin: https://gitlab.example.internal
+profile: stdio
+
+connection:
+  gitlabUrl: https://gitlab.example.internal
   # pathPrefix: /gitlab          # only when GitLab is served under a prefix
   # caCertificate: /etc/gitlab-mcp/internal-ca.pem
   tokenEnv: GITLAB_MCP_TOKEN
 
-defaults:
-  integrationBranch: main
-  permittedOperations: [read, comment, write_branch, create_mr]
-  requiredApprovals: 1
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/gitlab-mcp-sandbox:
+      targets:
+        allowed: [main, release/18.5]
+        releaseTarget: release/18.5
+    platform/legacy-app:
+      operations: [read, comment]
 
 workflow:
   reviewPrompt: workflow/review.md
-
-projects:
-  - id: platform/gitlab-mcp-sandbox
-    targets:
-      permitted: [main, release/18.5]
-      releaseTarget: release/18.5
-    templates:
+  projects:
+    platform/gitlab-mcp-sandbox:
       mrTemplate: .gitlab/merge_request_templates/Default.md
       mrTemplateRef: main
-
-  - id: platform/legacy-app
-    permittedOperations: [read, comment]

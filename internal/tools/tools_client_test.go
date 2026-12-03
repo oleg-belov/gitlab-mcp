@@ -68,8 +68,8 @@ func TestCompareResolvesPolicyTarget(t *testing.T) {
 	}
 
 	msg := callErr(t, h, "compare", map[string]any{"project": "platform/sandbox", "from": "fix", "to": "release/99.9"})
-	if !strings.Contains(msg, "not permitted") {
-		t.Fatalf("non-permitted target not refused: %q", msg)
+	if !strings.Contains(msg, "not allowed") {
+		t.Fatalf("non-allowed target not refused: %q", msg)
 	}
 }
 

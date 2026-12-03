@@ -11,19 +11,22 @@ import (
 // promptsPolicy configures the organization workflow document so the
 // customization path is exercised end to end.
 const promptsPolicy = `
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
-defaults:
-  permittedOperations: [read]
+policy:
+  defaults:
+    operations: [read]
+  projects:
+    platform/sandbox:
+      targets:
+        allowed: [main]
 workflow:
   reviewPrompt: workflow/review.md
-projects:
-  - id: platform/sandbox
-    targets:
-      permitted: [main]
-    templates:
+  projects:
+    platform/sandbox:
       mrTemplate: .gitlab/merge_request_templates/Default.md
       mrTemplateRef: main
 `

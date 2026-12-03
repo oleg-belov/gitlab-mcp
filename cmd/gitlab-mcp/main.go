@@ -176,8 +176,8 @@ func enableWriteTools(server *mcp.Server, deps *tools.Deps, approvalStore, works
 	deps.Ledger = ledger
 	if workspaceDir != "" {
 		ws, err := gitwork.NewWorkspace(workspaceDir, gitwork.Remote{
-			URL:      deps.Effective.File.Gitlab.Origin,
-			TokenEnv: deps.Effective.File.Gitlab.TokenEnv,
+			URL:      deps.Effective.Connection.GitlabURL,
+			TokenEnv: deps.Effective.Connection.TokenEnv,
 		})
 		if err != nil {
 			return err
@@ -194,14 +194,19 @@ func enableWriteTools(server *mcp.Server, deps *tools.Deps, approvalStore, works
 }
 
 // buildDeps resolves policy, credentials and the GitLab boundary for stdio.
+// The stdio entry point honors only the stdio profile: a policy that
+// declares another profile is refused rather than guessed.
 func buildDeps(configPath string) (tools.Deps, error) {
 	eff, err := config.Load(configPath)
 	if err != nil {
 		return tools.Deps{}, err
 	}
-	tokenEnv := eff.File.Gitlab.TokenEnv
+	if eff.Profile != config.ProfileStdio {
+		return tools.Deps{}, fmt.Errorf("serve (stdio) requires profile: stdio; this policy declares %q", eff.Profile)
+	}
+	tokenEnv := eff.Connection.TokenEnv
 	if tokenEnv == "" {
-		return tools.Deps{}, errors.New("stdio requires gitlab.tokenEnv to name the GitLab credential environment variable")
+		return tools.Deps{}, errors.New("stdio requires connection.tokenEnv to name the GitLab credential environment variable")
 	}
 	token := os.Getenv(tokenEnv)
 	if token == "" {
@@ -217,23 +222,23 @@ func buildDeps(configPath string) (tools.Deps, error) {
 
 func newGitLabClient(eff *config.Effective, token string) (*gitlab.Client, error) {
 	var caCert []byte
-	if path := eff.File.Gitlab.CACertificate; path != "" {
+	if path := eff.Connection.CACertificate; path != "" {
 		var err error
 		if caCert, err = os.ReadFile(path); err != nil { //nolint:gosec // operator-configured path
 			return nil, fmt.Errorf("ca certificate: %w", err)
 		}
 	}
 	var proxy func(*http.Request) (*url.URL, error)
-	if proxyURL := eff.File.Gitlab.Proxy; proxyURL != "" {
+	if proxyURL := eff.Connection.Proxy; proxyURL != "" {
 		u, err := url.Parse(proxyURL)
 		if err != nil {
-			return nil, errors.New("gitlab.proxy must be a valid proxy URL")
+			return nil, errors.New("connection.proxy must be a valid proxy URL")
 		}
 		proxy = http.ProxyURL(u)
 	}
 	return gitlab.New(gitlab.Options{
-		Origin:     eff.File.Gitlab.Origin,
-		PathPrefix: eff.File.Gitlab.PathPrefix,
+		Origin:     eff.Connection.GitlabURL,
+		PathPrefix: eff.Connection.PathPrefix,
 		CACert:     caCert,
 		Token:      token,
 		Proxy:      proxy,

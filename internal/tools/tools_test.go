@@ -321,21 +321,25 @@ func newHarness(t *testing.T, fake *fakeGitLab, handler http.Handler, policy str
 }
 
 const toolsPolicy = `
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
-defaults:
-  permittedOperations: [read]
-projects:
-  - id: platform/sandbox
-    targets:
-      permitted: [main, release/18.5]
-      releaseTarget: release/18.5
-    templates:
+policy:
+  defaults:
+    operations: [read]
+  projects:
+    platform/sandbox:
+      targets:
+        allowed: [main, release/18.5]
+        releaseTarget: release/18.5
+    platform/notemplate: {}
+workflow:
+  projects:
+    platform/sandbox:
       mrTemplate: .gitlab/merge_request_templates/Default.md
       mrTemplateRef: main
-  - id: platform/notemplate
 `
 
 func newDefaultHarness(t *testing.T) *harness {

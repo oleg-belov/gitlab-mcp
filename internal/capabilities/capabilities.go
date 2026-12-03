@@ -153,7 +153,7 @@ func (g *Gate) Authorize(ctx context.Context, projectID string, op config.Operat
 	if rules == nil {
 		return fmt.Errorf("project %q is not in the organization allowlist", projectID)
 	}
-	if !rules.Operations[op] || (g.localReview && op != config.OpRead) {
+	if !rules.Allows(op) || (g.localReview && op != config.OpRead) {
 		return fmt.Errorf("operation %q is not permitted for project %q by policy", op, projectID)
 	}
 
@@ -182,11 +182,11 @@ func (g *Gate) Describe(ctx context.Context, projectID string) (*Report, error) 
 	if err != nil {
 		return nil, err
 	}
-	rep := &Report{Project: projectID, Default: rules.DefaultTarget}
+	rep := &Report{Project: projectID, Default: rules.Targets.Default}
 	for _, op := range config.AllOperations {
 		d := Decision{Action: string(op)}
 		switch {
-		case !rules.Operations[op] || (g.localReview && op != config.OpRead):
+		case !rules.Allows(op) || (g.localReview && op != config.OpRead):
 			d.Reason = "not permitted by organization/project policy"
 		default:
 			d.Allowed = true

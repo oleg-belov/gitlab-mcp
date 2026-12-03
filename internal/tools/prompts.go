@@ -88,14 +88,14 @@ func promptHandler(deps Deps, fn promptFunc) mcp.PromptHandler {
 // project repository (default branch). Missing docs degrade silently: the
 // default workflow stands in.
 func orgWorkflow(ctx context.Context, deps Deps, project string) string {
-	if deps.Effective.File.Workflow.ReviewPrompt == "" {
+	if deps.Effective.Workflow.ReviewPrompt == "" {
 		return ""
 	}
 	p, _, err := deps.GitLab.Project(ctx, project)
 	if err != nil {
 		return ""
 	}
-	f, err := deps.GitLab.RepoFile(ctx, project, p.DefaultBranch, deps.Effective.File.Workflow.ReviewPrompt)
+	f, err := deps.GitLab.RepoFile(ctx, project, p.DefaultBranch, deps.Effective.Workflow.ReviewPrompt)
 	if err != nil {
 		return ""
 	}
@@ -114,7 +114,7 @@ func openOrUpdateMRPrompt(ctx context.Context, deps Deps, project string, args m
 	var b strings.Builder
 	b.WriteString("Workflow: open or update a merge request on " + project + ".\n\n")
 	b.WriteString("1. Resolve the work target from policy before anything else: it is " +
-		rules.DefaultTarget + "; permitted targets: " + fmt.Sprint(rules.PermittedTargets) + ".\n")
+		rules.Targets.Default + "; allowed targets: " + fmt.Sprint(rules.Targets.Allowed) + ".\n")
 	b.WriteString("2. Ground the change: call `compare` (from " + source + " to the resolved target) and read the actual diff; do not describe code you have not read.\n")
 	b.WriteString("3. Read the operator-selected MR template with `get_mr_template` and follow its sections.\n")
 	b.WriteString("4. Draft the MR description: motivation, scope of the change, architecture impact, and test evidence (tests added/updated and what they prove). Mark open questions explicitly.\n")

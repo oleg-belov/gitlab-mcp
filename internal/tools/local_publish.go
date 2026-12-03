@@ -96,7 +96,7 @@ func RegisterLocalPublish(server *mcp.Server, deps Deps, publisher *gitwork.Loca
 
 	registerLocalUpdate(server, deps, publisher, prefix)
 	for _, rules := range deps.Effective.Projects {
-		if rules.Operations[config.OpComment] {
+		if rules.Allows(config.OpComment) {
 			registerStage(server, deps, "stage_add_discussion",
 				"Stage a new MR discussion for operator approval. For an inline comment, use the current diff version, both file paths and the line on the reviewed side.", stageAddDiscussion)
 			registerStage(server, deps, "stage_reply",
@@ -221,7 +221,7 @@ func registerLocalUpdate(server *mcp.Server, deps Deps, publisher *gitwork.Local
 
 func localUpdateBase(ctx context.Context, deps Deps, prefix, project string, iid int) (string, string, error) {
 	rules := deps.Effective.ProjectRules(project)
-	if iid <= 0 || rules == nil || !rules.Operations[config.OpWriteBranch] {
+	if iid <= 0 || rules == nil || !rules.Allows(config.OpWriteBranch) {
 		return "", "", errors.New("expected an open MR in a project with branch updates enabled")
 	}
 	if err := deps.Gate.Authorize(ctx, project, config.OpRead); err != nil {
@@ -249,7 +249,7 @@ func localUpdateBase(ctx context.Context, deps Deps, prefix, project string, iid
 
 func authorizeLocalPublish(ctx context.Context, deps Deps, prefix, project, branch, target string) (string, error) {
 	rules := deps.Effective.ProjectRules(project)
-	if rules == nil || !rules.Operations[config.OpWriteBranch] || !rules.Operations[config.OpCreateMR] {
+	if rules == nil || !rules.Allows(config.OpWriteBranch) || !rules.Allows(config.OpCreateMR) {
 		return "", errors.New("policy does not permit publishing a branch and merge request for this project")
 	}
 	if !isLocalFeatureBranch(rules, prefix, branch) {
@@ -263,7 +263,7 @@ func authorizeLocalPublish(ctx context.Context, deps Deps, prefix, project, bran
 
 func isLocalFeatureBranch(rules *config.ProjectRules, prefix, branch string) bool {
 	return strings.HasPrefix(branch, prefix) && len(branch) > len(prefix) &&
-		!slices.Contains(rules.PermittedTargets, branch) && branch != rules.ReleaseTarget &&
+		!slices.Contains(rules.Targets.Allowed, branch) && branch != rules.Targets.ReleaseTarget &&
 		gitwork.ValidateRef(branch) == nil
 }
 

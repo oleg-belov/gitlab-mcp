@@ -66,8 +66,13 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(eff.Projects) != 1 || eff.File.Gitlab.TokenEnv != "" || !eff.Projects[0].Operations[config.OpRead] {
-		return fmt.Errorf("%s requires one readable project and an unset gitlab.tokenEnv", mode)
+	// The local launcher paths honor only the local-review profile: a policy
+	// that declares another profile is refused rather than guessed.
+	if eff.Profile != config.ProfileLocalReview {
+		return fmt.Errorf("%s requires profile: local-review; this policy declares %q", mode, eff.Profile)
+	}
+	if len(eff.Projects) != 1 || eff.Connection.TokenEnv != "" || !eff.Projects[0].Allows(config.OpRead) {
+		return fmt.Errorf("%s requires one readable project and an unset connection.tokenEnv", mode)
 	}
 	rules := eff.Projects[0]
 	if !publish && len(rules.Operations) != 1 {
@@ -78,11 +83,11 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 			!strings.HasSuffix(prefix, "/") || gitwork.ValidateRef(prefix+"probe") != nil {
 			return errors.New("serve-local-publish requires --enable-writes, an approval store, a valid branch prefix, and Git author identity")
 		}
-		if !rules.Operations[config.OpWriteBranch] ||
-			!rules.Operations[config.OpCreateMR] || rules.RequiredApprovals != 1 {
+		if !rules.Allows(config.OpWriteBranch) ||
+			!rules.Allows(config.OpCreateMR) || rules.RequiredApprovals != 1 {
 			return errors.New("serve-local-publish requires read, write_branch and create_mr with one approval; comment is optional")
 		}
-		if !strings.Contains(rules.ID, "/") || eff.File.Gitlab.Proxy != "" || runtime.GOOS != "linux" {
+		if !strings.Contains(rules.ID, "/") || eff.Connection.Proxy != "" || runtime.GOOS != "linux" {
 			return errors.New("serve-local-publish requires a project path, direct HTTPS, and the Linux Docker image")
 		}
 	}
@@ -138,8 +143,8 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 			return err
 		}
 		defer os.RemoveAll(root)
-		remote := strings.TrimRight(eff.File.Gitlab.Origin, "/") + eff.File.Gitlab.PathPrefix + "/" + project + ".git"
-		publisher, err := gitwork.NewLocalPublisher(session, root, remote, token, name, email, eff.File.Gitlab.CACertificate)
+		remote := strings.TrimRight(eff.Connection.GitlabURL, "/") + eff.Connection.PathPrefix + "/" + project + ".git"
+		publisher, err := gitwork.NewLocalPublisher(session, root, remote, token, name, email, eff.Connection.CACertificate)
 		if err != nil {
 			return err
 		}

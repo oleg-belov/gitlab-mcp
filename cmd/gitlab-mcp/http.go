@@ -47,6 +47,19 @@ func runHTTP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The shared HTTPS backend honors only the shared-review profile, and it
+	// is a read-only review service: a policy that grants write operations is
+	// refused rather than silently ignored.
+	if eff.Profile != config.ProfileSharedReview {
+		return fmt.Errorf("serve-http requires profile: shared-review; this policy declares %q", eff.Profile)
+	}
+	for _, p := range eff.Projects {
+		for _, op := range p.Operations {
+			if op != config.OpRead {
+				return fmt.Errorf("serve-http is read-only; remove write operation %q from project %q in the policy", op, p.ID)
+			}
+		}
+	}
 	client, err := newGitLabClient(eff, "")
 	if err != nil {
 		return err
@@ -61,7 +74,7 @@ func runHTTP(ctx context.Context, args []string) error {
 	}
 	server := &http.Server{
 		Addr:              *listen,
-		Handler:           newHTTPHandler(eff, client, os.Getenv(eff.File.Gitlab.TokenEnv)),
+		Handler:           newHTTPHandler(eff, client, os.Getenv(eff.Connection.TokenEnv)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      2 * time.Minute,

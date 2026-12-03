@@ -1,4 +1,4 @@
-# Organization override fixture (ADR-0001 / GLM-15).
+# Organization override fixture (ADR-0001 / GLM-15, schema 2).
 # Changes exactly two things against examples/config/organization.yaml:
 #   1. Target change: the sandbox project's MR/compare/rebase target moves
 #      from the integration branch `main` to the active release branch
@@ -6,30 +6,31 @@
 #   2. Template change: the MR template moves from the repository default to
 #      the organization-provided `templates/security-review.md`.
 # Overrides narrow policy: they cannot expand the project allowlist, the
-# organization's permitted operations, or lower mandatory approvals.
-schemaVersion: 1
+# organization's operations, or lower mandatory approvals.
+schemaVersion: 2
 
-gitlab:
-  origin: https://gitlab.example.internal
+profile: stdio
+
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
 
-defaults:
-  integrationBranch: main
-  permittedOperations: [read, comment, write_branch, create_mr]
-  requiredApprovals: 1
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/gitlab-mcp-sandbox:
+      targets:
+        default: release/18.6
+        allowed: [release/18.6]
+        releaseTarget: release/18.6
+    platform/legacy-app:
+      operations: [read, comment]
 
 workflow:
   reviewPrompt: workflow/review.md
-
-projects:
-  - id: platform/gitlab-mcp-sandbox
-    targets:
-      default: release/18.6
-      permitted: [release/18.6]
-      releaseTarget: release/18.6
-    templates:
+  projects:
+    platform/gitlab-mcp-sandbox:
       mrTemplate: templates/security-review.md
       mrTemplateRef: main
-
-  - id: platform/legacy-app
-    permittedOperations: [read, comment]
