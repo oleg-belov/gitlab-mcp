@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/config/config.schema.json
 # Organization override fixture (ADR-0001 / GLM-15, schema 2).
 # Changes exactly two things against examples/config/organization.yaml:
 #   1. Target change: the sandbox project's MR/compare/rebase target moves

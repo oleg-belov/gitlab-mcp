@@ -44,6 +44,39 @@ const maxConfigBytes = 256 << 10 // 256 KiB
 // grows a recursive section.
 const maxSchemaDepth = 64
 
+// Field sets for every mapping section. The walker and the JSON Schema under
+// docs/config share them: docs/config/config.schema.json must name exactly
+// these keys per section, which TestPolicySchemaMatchesParser enforces.
+var (
+	topLevelKeys = map[string]struct{}{
+		"schemaVersion": {}, "profile": {}, "connection": {}, "policy": {}, "workflow": {},
+	}
+	connectionKeys = map[string]struct{}{
+		"gitlabUrl": {}, "pathPrefix": {}, "caCertificate": {}, "proxy": {}, "tokenEnv": {},
+	}
+	policyKeys = map[string]struct{}{
+		"defaults": {}, "projects": {},
+	}
+	defaultsKeys = map[string]struct{}{
+		"operations": {}, "requiredApprovals": {}, "targets": {},
+	}
+	defaultsTargetsKeys = map[string]struct{}{
+		"default": {}, "allowed": {},
+	}
+	projectKeys = map[string]struct{}{
+		"operations": {}, "requiredApprovals": {}, "targets": {},
+	}
+	projectTargetsKeys = map[string]struct{}{
+		"default": {}, "allowed": {}, "releaseTarget": {},
+	}
+	workflowKeys = map[string]struct{}{
+		"reviewPrompt": {}, "projects": {},
+	}
+	workflowProjectKeys = map[string]struct{}{
+		"mrTemplate": {}, "mrTemplateRef": {},
+	}
+)
+
 // v1MigrationHint is the actionable migration path for files in the retired
 // v1 layout. There is no v1 parser anymore: a v1 file is rejected, never
 // guessed into a v2 interpretation.
@@ -237,9 +270,7 @@ func parse(raw []byte) (*Effective, error) {
 		return nil, err
 	}
 
-	fields, err := mappingFields("", root, 1, map[string]struct{}{
-		"schemaVersion": {}, "profile": {}, "connection": {}, "policy": {}, "workflow": {},
-	})
+	fields, err := mappingFields("", root, 1, topLevelKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -268,9 +299,7 @@ func parse(raw []byte) (*Effective, error) {
 	if !ok {
 		return nil, pathErrorf("connection", "is required; add connection.gitlabUrl")
 	}
-	cf, err := mappingFields("connection", cn, 2, map[string]struct{}{
-		"gitlabUrl": {}, "pathPrefix": {}, "caCertificate": {}, "proxy": {}, "tokenEnv": {},
-	})
+	cf, err := mappingFields("connection", cn, 2, connectionKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +344,7 @@ func parse(raw []byte) (*Effective, error) {
 	defaults := builtinDefaults()
 	var projectsNode *yaml.Node
 	if pn, ok := fields["policy"]; ok {
-		pf, err := mappingFields("policy", pn, 2, map[string]struct{}{"defaults": {}, "projects": {}})
+		pf, err := mappingFields("policy", pn, 2, policyKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -338,7 +367,7 @@ func parse(raw []byte) (*Effective, error) {
 	// workflow: optional presentation settings.
 	var wfProjects []mappingPair
 	if wn, ok := fields["workflow"]; ok {
-		wf, err := mappingFields("workflow", wn, 2, map[string]struct{}{"reviewPrompt": {}, "projects": {}})
+		wf, err := mappingFields("workflow", wn, 2, workflowKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -371,7 +400,7 @@ func parse(raw []byte) (*Effective, error) {
 			if !projectRe.MatchString(id) {
 				return nil, pathErrorf(path, "invalid project path; use the exact \"group/project\" path (patterns and wildcards are not part of the schema)")
 			}
-			pf, err := mappingFields(path, pair.Value, 4, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
+			pf, err := mappingFields(path, pair.Value, 4, projectKeys)
 			if err != nil {
 				return nil, err
 			}
@@ -419,7 +448,7 @@ func parse(raw []byte) (*Effective, error) {
 		if _, listed := projects[id]; !listed {
 			return nil, pathErrorf(path, "names a project that is not in policy.projects; add the project to the policy map or remove the workflow entry")
 		}
-		tf, err := mappingFields(path, pair.Value, 4, map[string]struct{}{"mrTemplate": {}, "mrTemplateRef": {}})
+		tf, err := mappingFields(path, pair.Value, 4, workflowProjectKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -517,7 +546,7 @@ func builtinDefaults() resolvedDefaults {
 
 // parseDefaults resolves the defaults section.
 func parseDefaults(n *yaml.Node) (*resolvedDefaults, error) {
-	df, err := mappingFields("policy.defaults", n, 3, map[string]struct{}{"operations": {}, "requiredApprovals": {}, "targets": {}})
+	df, err := mappingFields("policy.defaults", n, 3, defaultsKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +565,7 @@ func parseDefaults(n *yaml.Node) (*resolvedDefaults, error) {
 		d.approvalsSrc = SourceDefaults
 	}
 	if tn, ok := df["targets"]; ok {
-		tf, err := mappingFields("policy.defaults.targets", tn, 4, map[string]struct{}{"default": {}, "allowed": {}})
+		tf, err := mappingFields("policy.defaults.targets", tn, 4, defaultsTargetsKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -633,7 +662,7 @@ func parseApprovals(path string, n *yaml.Node) (int, error) {
 
 // parseTargets resolves one targets section against the inherited rule.
 func parseTargets(path string, n *yaml.Node, inherited Targets) (*Targets, error) {
-	tf, err := mappingFields(path, n, 5, map[string]struct{}{"default": {}, "allowed": {}, "releaseTarget": {}})
+	tf, err := mappingFields(path, n, 5, projectTargetsKeys)
 	if err != nil {
 		return nil, err
 	}

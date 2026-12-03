@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/config/config.schema.json
 # Example B: shared pilot with one project exception (schema v2, CFG-01).
 # The authenticated shared HTTPS gateway supplies each request's GitLab
 # credential; the policy file carries none. Review reads only, even for a

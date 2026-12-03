@@ -164,6 +164,24 @@ Never replay approval records across revisions.
   [examples/local-keychain/review.yaml](../../examples/local-keychain/review.yaml) ·
   [examples/local-keychain/publish.yaml](../../examples/local-keychain/publish.yaml)
 
+## Editor validation and autocomplete
+
+[config.schema.json](config.schema.json) is a JSON Schema (draft 2020-12)
+describing this contract. It is advisory — the parser remains the authority,
+and `TestPolicySchemaMatchesParser` keeps the schema's key sets, enums and
+patterns locked to the parser's own (the parser additionally rejects
+constructs JSON Schema cannot express: multiple documents, duplicate keys,
+nulls, empty strings, type drift, aliases, merge keys and custom tags).
+
+- **YAML policies**: put a first-line directive in the file (the shipped
+  examples already carry it) —
+  `# yaml-language-server: $schema=../../docs/config/config.schema.json` —
+  or map the schema to your policy file pattern in the editor's settings.
+- **JSON policies**: associate the file pattern with the schema in the
+  editor's settings. Do **not** embed a `"$schema"` key in the policy file:
+  the parser rejects unknown keys, and `$schema` is not part of the policy
+  contract.
+
 ## Known gaps
 
 - Organization workflow prompt documents are loaded at prompt time from the

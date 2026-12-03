@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -850,4 +851,154 @@ policy:
 			t.Fatalf("summary JSON missing %s: %s", want, buf)
 		}
 	}
+}
+
+// TestPolicySchemaMatchesParser keeps docs/config/config.schema.json in sync
+// with the walker: the schema must name exactly the parser's key sets per
+// section and reuse its patterns and enums. The schema is advisory for
+// editors and documentation; the parser remains the contract authority.
+func TestPolicySchemaMatchesParser(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/config/config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("schema is not valid JSON: %v", err)
+	}
+	at := func(path ...string) map[string]any {
+		node := any(schema)
+		for _, p := range path {
+			m, ok := node.(map[string]any)
+			if !ok {
+				t.Fatalf("schema has no object at %v", path)
+			}
+			node = m[p]
+		}
+		m, ok := node.(map[string]any)
+		if !ok {
+			t.Fatalf("schema value at %v is not an object", path)
+		}
+		return m
+	}
+	properties := func(path ...string) map[string]any {
+		props, ok := at(path...)["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("schema section %v has no properties", path)
+		}
+		return props
+	}
+	assertKeys := func(want map[string]struct{}, path ...string) {
+		t.Helper()
+		var got []string
+		for k := range properties(path...) {
+			got = append(got, k)
+		}
+		sortStrings(got)
+		if wantSlice := sortedNames(want); !reflect.DeepEqual(got, wantSlice) {
+			t.Fatalf("schema properties at %v = %v, want %v", path, got, wantSlice)
+		}
+		if at(path...)["additionalProperties"] != false {
+			t.Fatalf("schema section %v must set additionalProperties: false", path)
+		}
+	}
+
+	assertKeys(topLevelKeys)
+	assertKeys(connectionKeys, "properties", "connection")
+	assertKeys(policyKeys, "properties", "policy")
+	assertKeys(defaultsKeys, "properties", "policy", "properties", "defaults")
+	assertKeys(defaultsTargetsKeys, "properties", "policy", "properties", "defaults", "properties", "targets")
+	assertKeys(projectTargetsKeys, "$defs", "project", "properties", "targets")
+	assertKeys(workflowKeys, "properties", "workflow")
+	assertKeys(workflowProjectKeys, "properties", "workflow", "properties", "projects", "additionalProperties")
+
+	// Required lists.
+	required := func(path ...string) []string {
+		list, _ := at(path...)["required"].([]any)
+		var out []string
+		for _, r := range list {
+			out = append(out, r.(string))
+		}
+		sortStrings(out)
+		return out
+	}
+	if got := required(); !reflect.DeepEqual(got, []string{"connection", "profile", "schemaVersion"}) {
+		t.Fatalf("top-level required = %v", got)
+	}
+	if got := required("properties", "connection"); !reflect.DeepEqual(got, []string{"gitlabUrl"}) {
+		t.Fatalf("connection required = %v", got)
+	}
+
+	// Enums mirror the parser.
+	if v, _ := at("properties", "schemaVersion")["const"].(float64); v != float64(SupportedSchemaVersion) {
+		t.Fatalf("schemaVersion const = %v, want %d", at("properties", "schemaVersion")["const"], SupportedSchemaVersion)
+	}
+	enumOf := func(path ...string) []string {
+		list, _ := at(path...)["enum"].([]any)
+		var out []string
+		for _, e := range list {
+			out = append(out, e.(string))
+		}
+		sortStrings(out)
+		return out
+	}
+	if got := enumOf("properties", "profile"); !reflect.DeepEqual(got, []string{"local-review", "shared-review", "stdio"}) {
+		t.Fatalf("profile enum = %v", got)
+	}
+	opsEnum := enumOf("properties", "policy", "properties", "defaults", "properties", "operations", "items")
+	if !reflect.DeepEqual(opsEnum, sortedNames(keySetOf(AllOperations))) {
+		t.Fatalf("operations enum = %v, want %v", opsEnum, AllOperations)
+	}
+	projectOpsEnum := enumOf("$defs", "project", "properties", "operations", "items")
+	if !reflect.DeepEqual(projectOpsEnum, opsEnum) {
+		t.Fatalf("project operations enum diverges: %v vs %v", projectOpsEnum, opsEnum)
+	}
+	approvals := at("properties", "policy", "properties", "defaults", "properties", "requiredApprovals")["enum"].([]any)
+	if len(approvals) != 2 || approvals[0].(float64) != 0 || approvals[1].(float64) != 1 {
+		t.Fatalf("requiredApprovals enum = %v", approvals)
+	}
+
+	// Patterns reuse the parser's own regular expressions.
+	patternOf := func(path ...string) string {
+		p, _ := at(path...)["pattern"].(string)
+		return p
+	}
+	if got := patternOf("properties", "connection", "properties", "tokenEnv"); got != envVarRe.String() {
+		t.Fatalf("tokenEnv pattern = %q, want the parser's %q", got, envVarRe.String())
+	}
+	if got := patternOf("$defs", "branch"); got != branchRe.String() {
+		t.Fatalf("branch pattern = %q, want the parser's %q", got, branchRe.String())
+	}
+	for _, path := range [][]string{
+		{"properties", "policy", "properties", "projects", "propertyNames"},
+		{"properties", "workflow", "properties", "projects", "propertyNames"},
+	} {
+		if got := patternOf(path...); got != projectRe.String() {
+			t.Fatalf("project propertyNames pattern at %v = %q, want %q", path, got, projectRe.String())
+		}
+	}
+	if got := patternOf("properties", "workflow", "properties", "reviewPrompt"); got != templateRe.String() {
+		t.Fatalf("reviewPrompt pattern = %q, want %q", got, templateRe.String())
+	}
+	if got := patternOf("properties", "connection", "properties", "gitlabUrl"); got != "^https://" {
+		t.Fatalf("gitlabUrl pattern = %q", got)
+	}
+	if got := patternOf("properties", "connection", "properties", "proxy"); got != "^http://" {
+		t.Fatalf("proxy pattern = %q", got)
+	}
+
+	// Repository-relative template paths reuse the template rule.
+	mrTemplate := at("properties", "workflow", "properties", "projects", "additionalProperties", "properties", "mrTemplate")
+	if got, _ := mrTemplate["pattern"].(string); got != templateRe.String() {
+		t.Fatalf("mrTemplate pattern = %q, want %q", got, templateRe.String())
+	}
+}
+
+// keySetOf builds a name set from operations, for schema comparisons.
+func keySetOf(ops []Operation) map[string]struct{} {
+	set := make(map[string]struct{}, len(ops))
+	for _, op := range ops {
+		set[string(op)] = struct{}{}
+	}
+	return set
 }

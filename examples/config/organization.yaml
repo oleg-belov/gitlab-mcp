@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/config/config.schema.json
 # Example organization policy for gitlab-mcp (GLM-15, schema 2).
 # All names are synthetic placeholders — replace them with your deployment's
 # real values. Secrets are never written here: the GitLab token is read from

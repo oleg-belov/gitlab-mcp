@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../docs/config/config.schema.json
 # Local Keychain review policy (schema 2). One readable project; the
 # launcher supplies the credential, so connection.tokenEnv stays unset.
 schemaVersion: 2
