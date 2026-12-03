@@ -20,7 +20,7 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 | [Follow-on · Publish local commits](#follow-on--publish-local-commits) | GLM-17 | An operator hands off a specific local commit through a qualified, scoped import and approves its first push to an allowed feature branch. |
 | [Follow-on · Shared HTTPS review](#follow-on--shared-https-review) | GLM-18 | A qualified organization gateway exposes read tools using a server token or authenticated user delegation. |
 | [Follow-on · Local Keychain approval](#follow-on--local-keychain-approval) | GLM-19 | A local MCP client reviews one GitLab project after native Keychain confirmation. |
-| [Follow-on · Config-first policy](#follow-on--config-first-policy) | CFG-01–07 | A v2 config drives a review launch path with identical resolved behavior in YAML and JSON (CFG-03), `init`/`validate`/`doctor` report schema, profile, credential source and provenance (CFG-04), a lossless v1 migration preview exists without activation (CFG-05), and the shared read-only pilot is qualified with rollback evidence (CFG-06). |
+| [Follow-on · Config-first policy](#follow-on--config-first-policy) | CFG-01–07 | A v2 config drives a review launch path with identical resolved behavior in YAML and JSON (CFG-03), `init`/`validate`/`doctor` report schema, profile, credential source and provenance (CFG-04), the shared read-only pilot is qualified with rollback evidence (CFG-06); CFG-05 is superseded by the single-format decision. |
 
 ## M0 · Public project foundation
 
@@ -343,8 +343,88 @@ The proposed PRD ticket IDs below come from the config, policy and setup PRD
   local-keychain policies rewritten; entry-point profile-gate tests pass;
   `mise run check`, `mise run test` (race) and `mise run smoke` green.
   Entry-point profile binding landed with this swap, ahead of CFG-03's
-  remaining runtime work; open gaps: CLI commands (CFG-04), migration
-  preview command (CFG-05), shared pilot qualification (CFG-06).
+  remaining runtime work; open gaps at the time: CLI commands (CFG-04, since
+  delivered), migration preview (CFG-05, since superseded), shared pilot
+  qualification (CFG-06, still open).
+
+### CFG-03 · Wire profile and effective policy into real launch paths
+
+**Owner:** Go runtime maintainer. **Depends on:** CFG-02.
+
+- **Work.** Reuse the existing review launchers and authorization gate. Bind
+  the resolved profile to the launch entry point; use the resolved allowed
+  projects, targets and operations as the enforcement input. Preserve
+  per-user delegation in shared review.
+- **Acceptance.** Neither review runtime registers a write tool. Mismatched
+  entry points fail before binding. A missing shared user credential fails
+  closed without server-token fallback. A denied project/action makes no
+  GitLab call. A project with explicit empty operations cannot read.
+  Identities with different GitLab permissions get different results.
+  Publishing/approval regressions still pass.
+- **Evidence (2026-12-03, `feature/config-policy-v2`).** Landed with the
+  single-format swap (`feat(config)!: make schema v2 the only policy
+  format`). `serve` requires `profile: stdio` (buildDeps gate) and
+  `connection.tokenEnv`; `serve-http` requires `shared-review`, refuses
+  write-enabled policies before binding, and keeps the existing fail-closed
+  credential order (server token only when configured, otherwise exactly one
+  gateway user header, else 403 — `TestSharedHTTPGitLabCredentials` proves
+  per-user delegation and that alice/bob/no-project identities get different
+  results); `serve-local-review`/`serve-local-publish` require
+  `local-review` with the read-only and write-grant checks
+  (`cmd/gitlab-mcp/local_review_test.go`). Review runtimes register only
+  read tools (`TestWriteGateRegistration`); the capability gate re-enforces
+  policy at execution before any GitLab call, and an explicit
+  `operations: []` project denies reads at the policy line
+  (`TestV2EmptyOperationsDeny`, gate policy-denial tests). All publishing,
+  approval and workday regressions pass under the unified model
+  (`mise run test` race green). Gap: live pilot qualification with two real
+  identities stays CFG-06.
+
+### CFG-04 · Ship init, machine-readable validate, and offline doctor
+
+**Owner:** Go runtime maintainer. **Depends on:** CFG-02.
+
+- **Work.** Generate YAML or JSON starter configs, add structured validation
+  output, and explain the profile, credential source, revision, rule
+  provenance and unsupported actions. Keep offline checks free of network
+  requests.
+- **Acceptance.** Generated configs revalidate in both formats; no project
+  argument grants nothing; invalid input exits nonzero with a usable reason.
+  Output never includes a token. Offline doctor marks runtime and GitLab
+  access not checked. CLI snapshot tests cover one minimal local setup and
+  one shared denial.
+- **Evidence (2026-12-03, `feature/config-policy-v2`, `afa955a`).**
+  `cmd/gitlab-mcp/config_cli.go`: `init` emits a minimal starter policy for
+  every profile in YAML or JSON and revalidates it through the strict loader
+  before printing — invalid profile/origin/project fail with the parser's
+  field-path diagnostic; without `--project` the allowlist is empty
+  (`TestGenerateConfigRevalidates` proves zero projects over all profile ×
+  format combinations; `TestGenerateConfigSnapshot` pins the minimal local
+  setup text). `validate --format json` emits the redacted summary with
+  per-rule provenance (`internal/config` Summary gained
+  operations/approvals/target sources; `TestValidateJSONFormat` asserts
+  schema, profile, credential source, provenance and revision, and that a
+  set token value never appears). `doctor` is offline by default:
+  `TestDoctorReport` proves the not-checked labels for runtime, GitLab
+  access and the running revision across profiles, the per-project intent
+  line, and the profile-specific next step; no network, TLS or Keychain
+  interaction exists on the path. The shared denial is covered by the Example
+  B decision matrix fixture (paused project, unlisted project, blocked write)
+  and the doctor output states that anything not listed is blocked and makes
+  no GitLab call. Executed against the built binary: `init | validate` round
+  trip, doctor for `v2-shared-pilot.yaml`, JSON validate. `mise run check`,
+  `mise run test` (race), `mise run smoke` green.
+
+### CFG-05 · Add a no-write migration preview
+
+**Status: superseded (2026-12-03).** The single-format decision removed the
+v1 parser, so there is nothing to convert from: a retired-layout file is
+rejected at load with its full rename list
+(`checkSchemaVersion`/`v1MigrationHint` in `internal/config/v2.go`), and
+`docs/config/reference.md` carries the step-by-step migration. Keeping a
+second parser alive only to preview conversions would reintroduce the
+dual-schema surface the decision removed. Activation always stays with the
+normal validate → diff → restart rollout.
 
 ## Sources and handoff
 
