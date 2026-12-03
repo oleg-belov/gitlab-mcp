@@ -14,12 +14,12 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/approval"
+	"github.com/oleg-belov/gitlab-mcp/internal/capabilities"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
 )
 
 // Output bounds (untrusted-data discipline).
@@ -32,12 +32,14 @@ const (
 
 // Deps carries the resolved collaborators.
 type Deps struct {
-	Effective    *config.Effective
-	GitLab       *gitlab.Client
-	Gate         *capabilities.Gate
-	Ledger       *approval.Store    // nil keeps the server read-only (no write tools registered)
-	Git          *gitwork.Workspace // nil disables rebase tools (qualified launch profile only)
-	LocalPublish bool               // the separate first-push workflow authorizes each preview
+	Effective      *config.Effective
+	GitLab         *gitlab.Client
+	Gate           *capabilities.Gate
+	Ledger         *approval.Store    // nil keeps the server read-only (no write tools registered)
+	Git            *gitwork.Workspace // nil disables rebase tools (qualified launch profile only)
+	LocalPublish   bool               // local publishing uses its narrowly scoped write tools
+	ClientApproval bool               // the operator opted into approval via the trusted local MCP client
+	localSessionID string             // unique fallback for the local one-connection stdio server
 }
 
 // Register adds all review-read tools and the MR template resource template.
@@ -49,13 +51,13 @@ func Register(s *mcp.Server, deps Deps) {
 	registerRead[compareInput](s, deps, "compare",
 		"Compare two refs of a project. The target defaults to the policy-resolved work target (same as MR creation and rebase); an explicit target must be policy-permitted.", compareHandler)
 	registerRead[mrInput](s, deps, "get_merge_request",
-		"Read one merge request: state, source/target and the exact base/head under review (diff_refs).", mrHandler)
+		"Start a GitLab merge request review here. For an MR URL, pass its project path and numeric IID. Returns description, state, source/target and diff refs.", mrHandler)
 	registerRead[mrInput](s, deps, "list_mr_versions",
 		"List the diff versions of a merge request, newest first.", mrVersionsHandler)
 	registerRead[mrDiffInput](s, deps, "get_mr_diff",
-		"Read one diff version of a merge request (default: newest). Large diffs are truncated and reported.", mrDiffHandler)
+		"Read a merge request diff with exact base/head SHAs. Pass the URL's diff_id as version_id when supplied; defaults to the newest version. Reports truncation.", mrDiffHandler)
 	registerRead[mrInput](s, deps, "list_mr_discussions",
-		"List merge request discussions with resolution status (resolved, resolvable, resolved by).", discussionsHandler)
+		"Read open and resolved merge request discussions, including inline anchors. Use both to understand earlier decisions and avoid duplicate review findings.", discussionsHandler)
 	registerRead[branchInput](s, deps, "get_mr_template",
 		"Read the operator-selected MR template for a project with revision provenance (ref, last commit, content digest).", templateHandler)
 	registerRead[branchInput](s, deps, "get_capabilities",
@@ -120,7 +122,10 @@ type mrDiffInput struct {
 // registerRead adds one read tool: capability-gated at execution, JSON
 // structured output, errors surfaced as tool errors.
 func registerRead[In any, Out any](s *mcp.Server, deps Deps, name, desc string, h func(ctx context.Context, deps Deps, args In) (Out, error)) {
-	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc},
+	mcp.AddTool(s, &mcp.Tool{
+		Name: name, Description: desc,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	},
 		func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 			var zero Out
 			out, err := h(ctx, deps, in)
@@ -277,11 +282,13 @@ func mrHandler(ctx context.Context, deps Deps, in mrInput) (*mrOut, error) {
 	}
 	out := &mrOut{
 		Project: in.Project, IID: mr.IID,
-		Title:        clip(mr.Title, maxTextBytes),
-		State:        mr.State,
-		SourceBranch: clip(mr.SourceBranch, maxTextBytes),
-		TargetBranch: clip(mr.TargetBranch, maxTextBytes),
-		WebURL:       mr.WebURL,
+		Title:                clip(mr.Title, maxTextBytes),
+		Description:          clip(mr.Description, maxTextBytes),
+		DescriptionTruncated: len(mr.Description) > maxTextBytes,
+		State:                mr.State,
+		SourceBranch:         clip(mr.SourceBranch, maxTextBytes),
+		TargetBranch:         clip(mr.TargetBranch, maxTextBytes),
+		WebURL:               mr.WebURL,
 	}
 	if mr.DiffRefs != nil {
 		out.BaseSha = mr.DiffRefs.BaseSha
@@ -292,16 +299,18 @@ func mrHandler(ctx context.Context, deps Deps, in mrInput) (*mrOut, error) {
 }
 
 type mrOut struct {
-	Project      string `json:"project"`
-	IID          int    `json:"mr_iid"`
-	Title        string `json:"title"`
-	State        string `json:"state"`
-	SourceBranch string `json:"source_branch"`
-	TargetBranch string `json:"target_branch"`
-	BaseSha      string `json:"base_sha,omitempty"`
-	HeadSha      string `json:"head_sha,omitempty"`
-	StartSha     string `json:"start_sha,omitempty"`
-	WebURL       string `json:"web_url,omitempty"`
+	Project              string `json:"project"`
+	IID                  int    `json:"mr_iid"`
+	Title                string `json:"title"`
+	Description          string `json:"description"`
+	DescriptionTruncated bool   `json:"description_truncated,omitempty"`
+	State                string `json:"state"`
+	SourceBranch         string `json:"source_branch"`
+	TargetBranch         string `json:"target_branch"`
+	BaseSha              string `json:"base_sha,omitempty"`
+	HeadSha              string `json:"head_sha,omitempty"`
+	StartSha             string `json:"start_sha,omitempty"`
+	WebURL               string `json:"web_url,omitempty"`
 }
 
 func mrVersionsHandler(ctx context.Context, deps Deps, in mrInput) (*mrVersionsOut, error) {
@@ -408,7 +417,8 @@ func discussionsHandler(ctx context.Context, deps Deps, in mrInput) (*discussion
 		for _, n := range d.Notes {
 			nn := noteOut{
 				ID: n.ID, Body: clip(n.Body, maxTextBytes), System: n.System,
-				Resolvable: n.Resolvable, Resolved: n.Resolved,
+				BodyTruncated: len(n.Body) > maxTextBytes,
+				Resolvable:    n.Resolvable, Resolved: n.Resolved,
 				Author: clip(n.Author.Username, 128),
 			}
 			if n.ResolvedBy != nil {
@@ -443,14 +453,15 @@ type discussionOut struct {
 }
 
 type noteOut struct {
-	ID         int          `json:"id"`
-	Body       string       `json:"body"`
-	Author     string       `json:"author,omitempty"`
-	System     bool         `json:"system,omitempty"`
-	Resolvable bool         `json:"resolvable,omitempty"`
-	Resolved   bool         `json:"resolved,omitempty"`
-	ResolvedBy string       `json:"resolved_by,omitempty"`
-	Position   *positionOut `json:"position,omitempty"`
+	ID            int          `json:"id"`
+	Body          string       `json:"body"`
+	BodyTruncated bool         `json:"body_truncated,omitempty"`
+	Author        string       `json:"author,omitempty"`
+	System        bool         `json:"system,omitempty"`
+	Resolvable    bool         `json:"resolvable,omitempty"`
+	Resolved      bool         `json:"resolved,omitempty"`
+	ResolvedBy    string       `json:"resolved_by,omitempty"`
+	Position      *positionOut `json:"position,omitempty"`
 }
 
 type positionOut struct {
@@ -522,9 +533,17 @@ func capabilitiesHandler(ctx context.Context, deps Deps, in branchInput) (*capab
 	}
 	for i := range report.Actions {
 		action := &report.Actions[i]
-		if deps.LocalPublish && (action.Action == string(config.OpWriteBranch) || action.Action == string(config.OpCreateMR)) {
-			action.Reason = "stage_local_patch verifies the proposed write before seeking operator approval"
-			continue
+		if deps.LocalPublish {
+			op := config.Operation(action.Action)
+			rules := deps.Effective.ProjectRules(in.Project)
+			if op != config.OpRead && rules.Operations[op] {
+				action.Allowed = true
+				action.Reason = "configured for local publishing; operator approval and GitLab authorization required"
+				if op == config.OpComment {
+					action.Reason = "new discussions and replies require operator approval and GitLab authorization"
+				}
+				continue
+			}
 		}
 		if action.Action != string(config.OpRead) && deps.Ledger == nil {
 			action.Allowed = false

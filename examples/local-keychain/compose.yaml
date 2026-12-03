@@ -23,16 +23,18 @@ services:
 
   publish:
     <<: *mcp
-    tmpfs:
+    tmpfs: &publish-workspace
       - /tmp:rw,nosuid,nodev,noexec,size=2g,mode=1777
     volumes:
-      - type: bind
+      - &publish-policy
+        type: bind
         source: ./publish.yaml
         target: /profile/organization.yaml
         read_only: true
         bind:
           create_host_path: false
-      - type: bind
+      - &publish-approvals
+        type: bind
         source: ./approvals
         target: /approvals
         bind:
@@ -50,3 +52,38 @@ services:
       - Review Operator
       - --author-email
       - operator@example.internal
+
+  workday:
+    <<: *mcp
+    tmpfs: *publish-workspace
+    volumes:
+      - *publish-policy
+      - *publish-approvals
+      - workday-socket:/workday
+    command:
+      - serve-local-publish
+      - --config
+      - /profile/organization.yaml
+      - --enable-writes
+      - --client-approval
+      - --workday-socket
+      - /workday/session/mcp.sock
+      - --session-duration=8h
+      - --approval-store
+      - /approvals
+      - --branch-prefix
+      - feature/
+      - --author-name
+      - Review Operator
+      - --author-email
+      - operator@example.internal
+
+  connect:
+    <<: *mcp
+    network_mode: none
+    volumes:
+      - workday-socket:/workday:ro
+    command: [connect-local, --socket, /workday/session/mcp.sock]
+
+volumes:
+  workday-socket:

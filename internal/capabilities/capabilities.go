@@ -23,8 +23,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
 )
 
 // MaxEvidenceAge bounds how long identity and role evidence may be reused

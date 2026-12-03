@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/capabilities"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
 )
 
 const testToken = "glpat-tools-test"
@@ -45,13 +45,14 @@ type fakeCompare struct {
 }
 
 type fakeMR struct {
-	iid    int
-	title  string
-	source string
-	target string
-	base   string
-	head   string
-	state  string
+	iid         int
+	title       string
+	description string
+	source      string
+	target      string
+	base        string
+	head        string
+	state       string
 }
 
 type fakeVersion struct {
@@ -66,11 +67,12 @@ type fakeVersionDetail struct {
 }
 
 type fakeDiscussion struct {
-	id       string
-	resolved bool
-	body     string
-	newPath  string
-	newLine  int
+	id         string
+	resolvable bool
+	resolved   bool
+	body       string
+	newPath    string
+	newLine    int
 }
 
 type fakeFile struct {
@@ -146,10 +148,11 @@ func (f *fakeGitLab) handler() http.Handler {
 		case strings.Contains(p, "/merge_requests/") && strings.HasSuffix(p, "/discussions"):
 			var out []map[string]any
 			for _, d := range f.discs {
-				note := map[string]any{"id": 1, "body": d.body, "author": map[string]any{"username": "reviewer", "id": 5}}
+				note := map[string]any{
+					"id": 1, "body": d.body, "author": map[string]any{"username": "reviewer", "id": 5},
+					"resolvable": d.resolvable, "resolved": d.resolved,
+				}
 				if d.resolved {
-					note["resolvable"] = true
-					note["resolved"] = true
 					note["resolved_by"] = map[string]any{"username": "maintainer", "id": 6}
 				}
 				if d.newPath != "" {
@@ -195,7 +198,7 @@ func (f *fakeGitLab) handler() http.Handler {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"iid": m.iid, "title": m.title, "state": m.state,
+				"iid": m.iid, "title": m.title, "description": m.description, "state": m.state,
 				"source_branch": m.source, "target_branch": m.target,
 				"diff_refs": map[string]any{"base_sha": m.base, "head_sha": m.head, "start_sha": m.base},
 				"web_url":   "https://gitlab.example.internal/platform/sandbox/-/merge_requests/" + itoa(m.iid),
@@ -349,8 +352,9 @@ func newDefaultHarness(t *testing.T) *harness {
 				diffs: []gitlab.Diff{{OldPath: "fix.go", NewPath: "fix.go", Diff: "@@ -1 +1 @@\n-bug\n+fixed\n"}}},
 		},
 		mrs: map[int]fakeMR{
-			1: {iid: 1, title: "Add feature", source: "feature", target: "main",
+			1: {iid: 1, title: "Add feature", description: "Explain the change and the test evidence.", source: "feature", target: "main",
 				base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", head: "cccccccccccccccccccccccccccccccccccccccc", state: "opened"},
+			2: {iid: 2, title: "Long description", description: strings.Repeat("a", maxTextBytes+1)},
 		},
 		versions: map[int][]fakeVersion{
 			1: {
@@ -361,8 +365,8 @@ func newDefaultHarness(t *testing.T) *harness {
 			},
 		},
 		discs: []fakeDiscussion{
-			{id: "d1", body: "Please fix naming", resolved: false},
-			{id: "d2", body: "Looks good", resolved: true},
+			{id: "d1", body: "Please fix naming", resolvable: true},
+			{id: "d2", body: strings.Repeat("a", maxTextBytes+1), resolvable: true, resolved: true},
 			{id: "d3", body: "Inline note", newPath: "a.go", newLine: 3},
 		},
 		files: map[string]fakeFile{

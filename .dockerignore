@@ -2,6 +2,7 @@
 bin
 mise.toml
 .github
+.zcode
 docs
 *.md
 scripts

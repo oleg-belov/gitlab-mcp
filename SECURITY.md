@@ -9,10 +9,8 @@ deployment views, [ADR-0001](docs/arc42/adr/0001-first-supported-profile.md)).
 
 **Do not open a public issue for a suspected vulnerability.**
 
-Report privately to the maintainers through the security contact published at
-the top of this repository once the repository owner confirms it (placeholder
-during bootstrap: open a private advisory via the source host's security
-advisory feature, or contact the repository owner directly).
+Use GitHub's private vulnerability reporting to contact the maintainers.
+[Report a vulnerability](https://github.com/oleg-belov/gitlab-mcp/security/advisories/new)
 
 When reporting, include:
 
@@ -42,8 +40,8 @@ policy file that the preflight validation warns about.
 
 ## Design invariants (report violations of these immediately)
 
-1. Agent-reachable surfaces (MCP tools) never receive approvals; approvals come
-   only from the operator's own channel.
+1. The operator confirms writes through the trusted MCP client or separate
+   approval CLI. Tool arguments cannot grant approval.
 2. Organization policy can narrow but never widen GitLab permissions.
 3. Standard writes require token scope and project role evidence. Local patch
    publishing requires a successful GitLab push preflight, exact operator

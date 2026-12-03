@@ -8,7 +8,8 @@ provides the backend and its gateway interface.
 ## Prerequisites
 
 - An MCP gateway that validates caller credentials issued for its MCP endpoint
-  and authorizes access to this organization profile.
+  and authorizes access to this organization profile. Forward the MCP
+  `2026-07-28` request envelope and routing headers to the backend.
 - An HTTPS server certificate and key for the backend. Use a dedicated client
   CA for gateway certificates. Install the backend CA at the gateway and
   configure the gateway to verify the backend hostname.
@@ -47,7 +48,7 @@ route through the gateway as stateless Streamable HTTP.
 The MCP authorization token and GitLab token have separate audiences. The
 backend uses only the selected GitLab token for its outbound calls. MCP policy
 and GitLab project permissions are applied for each request.
-[MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling)
+[MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#token-handling)
 
 ## Verify and recover
 

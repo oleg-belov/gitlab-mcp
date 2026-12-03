@@ -1,7 +1,7 @@
 # Local validation runbook
 
 Validates a clean checkout end to end: prerequisites, structural checks, unit tests,
-build, and an MCP `initialize` exchange against the built binary. This is the
+build, and MCP discovery against the built binary. This is the
 procedure GLM-04 wires into `mise` tasks and CI. No GitLab credentials are needed.
 
 ## Prerequisites
@@ -19,17 +19,16 @@ procedure GLM-04 wires into `mise` tasks and CI. No GitLab credentials are neede
 | 2. Structural checks | `mise run check` | Formatting, vet, docs links, diagram embeds and project skill paths pass |
 | 3. Tests | `mise run test` | All Go tests pass, race detector on |
 | 4. Build | `mise run build` | `bin/gitlab-mcp` exists for the local platform |
-| 5. MCP handshake | `mise run smoke` | The binary answers an MCP `initialize` request on stdout; exit code 0 |
+| 5. MCP discovery | `mise run smoke` | The binary answers `server/discover` on stdout and advertises MCP `2026-07-28` only |
 | 6. Dependency advisories | `mise run advisories` | The scan reports no known vulnerabilities in reachable Go code |
 
 `mise run ci` runs steps 2–6 in order. The smoke task builds the binary before
 the handshake. To place that build outside the checkout, set `GITLAB_MCP_BIN`
 to an absolute output path for the build and smoke tasks.
 
-Step 5 exercises the GLM-04 acceptance rule: the built binary completes an MCP
-initialize exchange with stdout reserved for protocol traffic. The smoke script
-(`scripts/mcp-smoke.sh`) pipes a JSON-RPC `initialize` request into the binary and
-checks the response is a valid JSON-RPC result with the server's implementation info.
+Step 5 exercises the GLM-04 acceptance rule. The smoke script pipes a JSON-RPC
+`server/discover` request into the binary and checks that stdout carries one
+protocol frame with the server identity and supported version.
 
 ## Recovery
 

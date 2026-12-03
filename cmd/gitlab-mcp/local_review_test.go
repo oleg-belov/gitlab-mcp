@@ -4,11 +4,31 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLocalSessionDurationBounds(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "missing.yaml")
+	for _, mode := range []string{"serve-local-review", "serve-local-publish"} {
+		t.Run(mode, func(t *testing.T) {
+			err := runLocalSession(t.Context(), mode, []string{"--config", config, "--session-duration=8h"})
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("8h must pass duration validation and reach config loading: %v", err)
+			}
+			for _, duration := range []string{"0s", "-1s", "8h1s"} {
+				err := runLocalSession(t.Context(), mode, []string{"--config", config, "--session-duration=" + duration})
+				if err == nil || !strings.Contains(err.Error(), "at most 8h") {
+					t.Errorf("duration %s must fail before config loading: %v", duration, err)
+				}
+			}
+		})
+	}
+}
 
 func TestLocalReviewCredentialFrame(t *testing.T) {
 	const initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"

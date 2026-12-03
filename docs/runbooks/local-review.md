@@ -1,9 +1,11 @@
 # Use GitLab MCP from macOS Keychain
 
 Use the local review profile to read one GitLab project. The separate
-publishing profile prepares a new feature branch and merge request. Both
+publishing profile can create a feature branch and merge request, advance
+an existing MR's source branch, and post approved discussions and replies. Both
 profiles use native Keychain consent to pass a credential over a private pipe
-to a Docker session that lasts up to 15 minutes.
+to one Docker session. The session defaults to 15 minutes and supports up to
+eight hours when explicitly configured.
 
 ## Prepare the Docker and Keychain settings
 
@@ -58,11 +60,31 @@ Ask the client to call `list_branches` on the configured
 project. For a private or internal project where GitLab omits membership
 levels, startup can verify access with a one-branch read.
 
-Close the MCP connection to end access. It also ends at the session
-deadline. To shorten it, pass `--session-duration` in the Compose service
-command. If there is no prompt, check the account, service, keychain path, and
+To use an eight-hour session, add `--session-duration=8h` to the Compose
+service command and open a new MCP connection. The limit starts after Keychain
+approval and belongs to that connection's Docker process. A separate launch
+asks for Keychain approval again, even if an earlier connection's timer
+has time left. Reuse the client's registered connection for staging and
+execution. Close it to end access earlier. GitLab still enforces
+the credential's expiry and revocation, and each publish still requires its own
+approval. If there is no prompt, check the account, service, keychain path, and
 item's access settings. Denying the prompt stops startup. Keep the token in
 Keychain and let the launch pipe deliver it to the server.
+
+### Review a merge request
+
+Paste the GitLab merge request URL into the client and ask for a review. In
+clients that expose MCP prompts, use `review_mr` with the project path and MR
+IID. The server also advertises the review tool sequence during discovery.
+
+Read the description with `get_merge_request`, the versioned diff with
+`get_mr_diff`, and both open and resolved threads with `list_mr_discussions`.
+For a URL with `diff_id`, pass it to `get_mr_diff` as `version_id`. Check
+findings against earlier threads before reporting them, and record the base and
+head of the version reviewed. If the response flags a clipped description,
+discussion, or diff, mention the missing context in the review. Findings go to
+the requesting client by default. Posting requires an explicit request and the
+existing write approval.
 
 ## Publish an approved patch
 
@@ -70,6 +92,63 @@ The publishing profile is a preview. Use a disposable GitLab project to
 exercise it. Keep the approval ledger and control of Docker outside the
 agent's execution environment. If the agent can write to the ledger or run
 containers on the operator's daemon, use the review profile.
+
+### Approve in Codex
+
+Add `--client-approval` to the publishing service command when using a
+trusted Codex client with MCP `2026-07-28` form elicitation. Enable MCP
+elicitation and choose the user as the
+approval reviewer in the project's Codex config. The following settings
+preserve other approval categories as denied.
+
+```toml
+approval_policy = { granular = { sandbox_approval = false, rules = false, mcp_elicitations = true, request_permissions = false, skill_approval = false } }
+approvals_reviewer = "user"
+```
+
+Open a fresh connection and approve Keychain access. Each staging call
+displays the exact project, operation, current state and payload before the
+client asks you to accept or decline. After acceptance, the staging call
+returns the approved preview. Execute it from the same connection before
+its deadline. Stage a fresh preview if you decline, the connection closes,
+the preview expires, or the branch or thread changes.
+[Codex app-server approval requests](https://learn.chatgpt.com/docs/app-server#api-overview)
+
+### Enable one workday
+
+Use the `workday` and `connect` services in the [example Compose file](../../examples/local-keychain/compose.yaml).
+Both use the same image and UID. Configure client approval as above, then
+point Codex at the connector service. This launcher only connects to an
+active workday.
+
+```toml
+[mcp_servers.gitlab_workday]
+command = "/usr/local/bin/docker"
+args = ["--context", "desktop-linux", "compose", "--env-file", "/dev/null", "-f", "/absolute/path/to/compose.yaml", "run", "--rm", "-T", "--no-deps", "--interactive=true", "connect"]
+required = false
+```
+
+Start the session in the operator's terminal. Use the account and service
+of the publishing credential in Keychain and select **Allow Once**.
+
+```sh
+/usr/bin/security find-generic-password -a KEYCHAIN_ACCOUNT -s KEYCHAIN_SERVICE -w \
+  "$HOME/Library/Keychains/login.keychain-db" |
+  /usr/local/bin/docker --context desktop-linux compose --env-file /dev/null \
+    -f "$profile/compose.yaml" run --rm -T --no-deps --interactive=true \
+    --name gitlab-mcp-workday workday
+```
+
+Open Codex chats after the server reports that the workday is enabled.
+They share the approved credential through the private Docker socket.
+Each chat has its own write approvals. The server disconnects all chats
+at the eight-hour deadline. To end access earlier, press Ctrl-C in the
+terminal that started the workday, or run
+`docker --context desktop-linux stop gitlab-mcp-workday`.
+The workday profile trusts the Mac login session and Docker daemon.
+[Workday decision](../arc42/adr/0006-local-workday-session.md)
+
+### Launch and approve a first push
 
 1. Configure [publish.yaml](../../examples/local-keychain/publish.yaml) for
    one project with `read`, `write_branch`, `create_mr`, and one required
@@ -84,7 +163,8 @@ containers on the operator's daemon, use the review profile.
    `local_publish_workflow` prompt or call `stage_local_patch` with a Git
    patch up to 1 MiB. Review the proposed source branch, fetched target and
    base SHA, prepared commit SHA, and MR text.
-4. In the operator's terminal, run the approval command with the exact
+4. Accept the preview in the client when `--client-approval` is enabled.
+   For CLI approval, run the following command with the exact
    request ID and policy revision from the preview. Use the `profile`
    directory from setup.
 
@@ -106,6 +186,54 @@ branch's exact head and look for an existing MR before attempting recovery.
 GitLab authorizes each write. The profile trusts the Mac login session and
 local Docker daemon. See the [publishing decision](../arc42/adr/0005-local-publish-approval.md)
 and [egress qualification](egress.md).
+
+### Push an exact commit to an existing merge request
+
+Use `get_merge_request` to identify the current source head. The selected
+local commit must have that head as its only parent. The MR must be open
+and its source branch must be unprotected, in the same project, and under
+the configured feature prefix.
+
+Pass the project, MR IID, full commit SHA, exact base64-encoded commit
+object and Git patch to `stage_local_update`. For a selected local commit
+`REV`, the corresponding Git commands are:
+
+```sh
+git rev-parse --verify 'REV^{commit}'
+git cat-file commit REV | base64 | tr -d '\n'
+git diff --no-ext-diff --binary --full-index REV^ REV
+```
+
+Review the old and new SHAs, approve the preview, and pass the
+unchanged preview to `execute_local_update`. The push requires the source
+branch to still be at the approved base. Verify the result with `get_branch`.
+
+### Post a new inline discussion
+
+Add `comment` to `defaults.permittedOperations` in the publishing policy
+and open a new session. The fine-grained token needs Merge Request Read and
+Create. [GitLab REST permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/#merge-request)
+
+Read the current merge request, its diff version and existing discussions.
+Call `stage_add_discussion` with the project, MR IID, reviewed `version_id`,
+both file paths, the line on the reviewed side, and the exact Markdown body.
+Use `new_line` for an added line and `old_line` for a removed line. Supply
+both paths even when the file name stayed the same.
+
+In the workday profile, approve the preview in Codex. Call `execute_write`
+in the same session with the original request ID, project, operation and
+payload. Verify the returned discussion ID with `list_mr_discussions`. If
+the diff changed, review the new diff before staging again. If GitLab did
+not confirm the write, check the MR for the comment before retrying.
+
+### Reply to an existing discussion
+
+Use the same [comment policy and token permissions](#post-a-new-inline-discussion).
+Read the current MR head and identify the discussion with
+`list_mr_discussions`. Call `stage_reply` with the MR IID, discussion ID
+and exact Markdown body. After a separate approval, call `execute_write`
+with the unchanged preview and verify the returned note ID. If GitLab
+does not confirm the reply, read the discussion before staging another.
 
 ## Last verified
 
@@ -131,3 +259,26 @@ three-minute credential deadline with stdin still open, including an
 incomplete credential frame. Both services preserved the buffered MCP startup
 message, completed a read against a TLS fixture, and exited at a shortened
 session deadline.
+
+2026-12-02 · Both Docker services accepted an eight-hour deadline, completed
+the MR review reads against a TLS fixture, and exited when the client
+disconnected. CLI tests reject durations above eight hours.
+
+2026-12-02 · Linux Docker fixtures exercised an approved existing-branch
+update that preserved the original commit SHA, and a separately approved
+discussion reply. The deployed image discovers the update tools and
+exposes replies when `comment` is enabled.
+
+2026-12-02 · Codex CLI 0.163.0's app server received a confirmation request
+with the staged reply from the Docker server. An isolated TLS fixture
+verified accept and decline without live GitLab writes.
+
+2026-12-02 · A Docker Compose fixture supplied one synthetic credential,
+closed the input pipe, and initialized two independent MCP clients. It
+verified startup and end-of-day denials, socket isolation, client approval
+binding, and disconnection at a shortened wall-clock deadline.
+
+2026-12-03 · The bundled Codex desktop client (0.173.0-alpha.4.1) used MCP
+`2026-07-28` to accept and decline an inline discussion through the Docker
+workday connector. The accepted discussion reached an HTTPS fixture once.
+The fixture verified the exact body and diff position and rejected replay.

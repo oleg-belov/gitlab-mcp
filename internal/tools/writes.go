@@ -16,11 +16,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/approval"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
 )
 
 // policyOp maps a write operation to the policy operation that must permit it.
@@ -146,19 +147,19 @@ type executeWriteInput struct {
 // attached (Deps.Git): an advertised tool that cannot run would mislead the
 // operator and the client.
 func RegisterWrites(s *mcp.Server, deps Deps) {
-	registerSession[stageCreateMRInput](s, deps, "stage_create_mr",
+	registerStage(s, deps, "stage_create_mr",
 		"Stage a merge-request creation for operator approval. Returns the exact preview to show the operator; nothing is written until approved and executed.",
 		stageCreateMR)
-	registerSession[stageUpdateMRInput](s, deps, "stage_update_mr",
+	registerStage(s, deps, "stage_update_mr",
 		"Stage a merge-request edit (title/description) for operator approval.", stageUpdateMR)
-	registerSession[stageDiscussionInput](s, deps, "stage_add_discussion",
+	registerStage(s, deps, "stage_add_discussion",
 		"Stage an MR comment, optionally anchored to a diff version and file/line, for operator approval.", stageAddDiscussion)
-	registerSession[stageReplyInput](s, deps, "stage_reply",
+	registerStage(s, deps, "stage_reply",
 		"Stage a reply to an MR discussion for operator approval. Resolution of the thread is a separate, explicitly chosen operation.", stageReply)
-	registerSession[stageResolveInput](s, deps, "stage_resolve_thread",
+	registerStage(s, deps, "stage_resolve_thread",
 		"Stage a thread resolution change (resolve or unresolve) for operator approval.", stageResolveThread)
 	if deps.Git != nil {
-		registerSession[stageRebaseInput](s, deps, "stage_rebase_publish",
+		registerStage(s, deps, "stage_rebase_publish",
 			"Stage a rebase of an already-pushed source branch onto its policy-resolved target, for operator approval. The preview binds the exact source, target and rebased commits; publication happens only after approval and is lease-guarded against the approved source head.", stageRebasePublish)
 	}
 	registerSession[executeWriteInput](s, deps, "execute_write",
@@ -170,17 +171,21 @@ func RegisterWrites(s *mcp.Server, deps Deps) {
 func registerSession[In any, Out any](s *mcp.Server, deps Deps, name, desc string, h func(ctx context.Context, deps Deps, sessionID string, args In) (Out, error)) {
 	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc},
 		func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-			var zero Out
-			sessionID := "unknown-session"
-			if req.Session != nil && req.Session.ID() != "" {
-				sessionID = req.Session.ID()
-			}
-			out, err := h(ctx, deps, sessionID, in)
-			if err != nil {
-				return nil, zero, err
-			}
-			return nil, out, nil
+			out, err := h(ctx, deps, writeSessionID(deps, req.Session), in)
+			return nil, out, err
 		})
+}
+
+func writeSessionID(deps Deps, session *mcp.ServerSession) string {
+	if session != nil {
+		if id := session.ID(); id != "" {
+			return id
+		}
+	}
+	if deps.localSessionID != "" {
+		return deps.localSessionID
+	}
+	return "unknown-session"
 }
 
 // ---- stage handlers ----
@@ -234,42 +239,134 @@ func stageUpdateMR(ctx context.Context, deps Deps, sessionID string, in stageUpd
 
 func stageAddDiscussion(ctx context.Context, deps Deps, sessionID string, in stageDiscussionInput) (*approval.Preview, error) {
 	const op = approval.OpAddDiscussion
-	if err := deps.Gate.Authorize(ctx, in.Project, policyOp(op)); err != nil {
+	if err := authorizeWrite(ctx, deps, in.Project, op); err != nil {
 		return nil, err
-	}
-	// Fresh state: the MR's current head plus the anchoring version. GitLab
-	// refuses positions anchored to a stale head, so a moved MR invalidates
-	// the binding before any write is attempted.
-	if _, err := deps.GitLab.MRVersionDiff(ctx, in.Project, in.MRIID, in.VersionID); err != nil {
-		return nil, userErr("MR diff version", in.Project, err)
-	}
-	mr, err := deps.GitLab.MergeRequest(ctx, in.Project, in.MRIID)
-	if err != nil {
-		return nil, userErr("merge request", in.Project, err)
-	}
-	if (in.NewLine == nil) == (in.OldLine == nil) && (in.NewPath != "" || in.OldPath != "") {
-		return nil, fmt.Errorf("inline anchoring requires exactly one of new_line or old_line")
 	}
 	payload := discussionPayload{
 		MRIID: in.MRIID, Body: in.Body, VersionID: in.VersionID,
 		NewPath: in.NewPath, OldPath: in.OldPath, NewLine: in.NewLine, OldLine: in.OldLine,
 	}
-	state := fmt.Sprintf("mr_iid=%d;version=%d;head=%s", in.MRIID, in.VersionID, mrHead(mr))
+	state, _, err := discussionState(ctx, deps, in.Project, payload)
+	if err != nil {
+		return nil, err
+	}
 	return deps.Ledger.Stage(sessionID, in.Project, op, payload, deps.Effective.Revision, state)
+}
+
+// discussionState binds the MR head and the reviewed version to the approval.
+// Execution uses the position from that same read to construct the GitLab write.
+func discussionState(ctx context.Context, deps Deps, project string, p discussionPayload) (string, *gitlab.DiscussionPosition, error) {
+	inline := p.NewPath != "" || p.OldPath != ""
+	if inline && (p.NewLine == nil) == (p.OldLine == nil) {
+		return "", nil, fmt.Errorf("inline anchoring requires exactly one of new_line or old_line")
+	}
+	if deps.LocalPublish {
+		if p.MRIID <= 0 || p.VersionID <= 0 || strings.TrimSpace(p.Body) == "" || len(p.Body) > maxTextBytes ||
+			strings.ContainsRune(p.Body, 0) || containsQuickAction(p.Body) {
+			return "", nil, fmt.Errorf("expected an MR IID, a diff version and a discussion body of up to 8 KiB without GitLab quick actions")
+		}
+		if (inline || p.NewLine != nil || p.OldLine != nil) &&
+			(p.NewPath == "" || p.OldPath == "" || (p.NewLine != nil && *p.NewLine <= 0) || (p.OldLine != nil && *p.OldLine <= 0)) {
+			return "", nil, fmt.Errorf("inline anchoring requires both file paths and a positive line number")
+		}
+	}
+
+	version, err := deps.GitLab.MRVersionDiff(ctx, project, p.MRIID, p.VersionID)
+	if err != nil {
+		return "", nil, userErr("MR diff version", project, err)
+	}
+	mr, err := deps.GitLab.MergeRequest(ctx, project, p.MRIID)
+	if err != nil {
+		return "", nil, userErr("merge request", project, err)
+	}
+	head := mrHead(mr)
+	state := fmt.Sprintf("mr_iid=%d;version=%d;head=%s", p.MRIID, p.VersionID, head)
+	if deps.LocalPublish && head == "" {
+		return "", nil, fmt.Errorf("GitLab has not reported the MR head")
+	}
+	if !inline {
+		return state, nil, nil
+	}
+	if deps.LocalPublish {
+		if version.ID != p.VersionID || version.HeadCommitSha != head ||
+			version.BaseCommitSha == "" || version.BaseCommitSha != mr.DiffRefs.BaseSha ||
+			version.StartCommitSha == "" || version.StartCommitSha != mr.DiffRefs.StartSha {
+			return "", nil, fmt.Errorf("the selected version is no longer the current MR diff; review the latest diff before posting")
+		}
+		state += fmt.Sprintf(";base=%s;start=%s", version.BaseCommitSha, version.StartCommitSha)
+	}
+	position := &gitlab.DiscussionPosition{
+		PositionType: "text",
+		BaseSha:      version.BaseCommitSha, StartSha: version.StartCommitSha, HeadSha: version.HeadCommitSha,
+		NewPath: p.NewPath, OldPath: p.OldPath, NewLine: p.NewLine, OldLine: p.OldLine,
+	}
+	return state, position, nil
 }
 
 func stageReply(ctx context.Context, deps Deps, sessionID string, in stageReplyInput) (*approval.Preview, error) {
 	const op = approval.OpReply
-	if err := deps.Gate.Authorize(ctx, in.Project, policyOp(op)); err != nil {
+	if err := authorizeWrite(ctx, deps, in.Project, op); err != nil {
 		return nil, err
 	}
-	mr, err := deps.GitLab.MergeRequest(ctx, in.Project, in.MRIID)
-	if err != nil {
-		return nil, userErr("merge request", in.Project, err)
-	}
 	payload := replyPayload{MRIID: in.MRIID, DiscussionID: in.DiscussionID, Body: in.Body}
-	state := fmt.Sprintf("mr_iid=%d;head=%s;discussion=%s", in.MRIID, mrHead(mr), in.DiscussionID)
+	state, err := replyState(ctx, deps, in.Project, payload)
+	if err != nil {
+		return nil, err
+	}
 	return deps.Ledger.Stage(sessionID, in.Project, op, payload, deps.Effective.Revision, state)
+}
+
+func authorizeWrite(ctx context.Context, deps Deps, project string, op approval.Operation) error {
+	if !deps.LocalPublish {
+		return deps.Gate.Authorize(ctx, project, policyOp(op))
+	}
+	rules := deps.Effective.ProjectRules(project)
+	if (op != approval.OpAddDiscussion && op != approval.OpReply) || rules == nil || !rules.Operations[config.OpComment] {
+		return fmt.Errorf("operation %q is unavailable in the local discussion workflow", op)
+	}
+	// GitLab enforces the credential's write permission on the discussion and note endpoints.
+	return deps.Gate.Authorize(ctx, project, config.OpRead)
+}
+
+func replyState(ctx context.Context, deps Deps, project string, payload replyPayload) (string, error) {
+	if deps.LocalPublish && (payload.MRIID <= 0 || payload.DiscussionID == "" || len(payload.DiscussionID) > 128 ||
+		strings.TrimSpace(payload.Body) == "" || len(payload.Body) > maxTextBytes ||
+		strings.ContainsRune(payload.Body, 0) || containsQuickAction(payload.Body)) {
+		return "", fmt.Errorf("expected an MR IID, discussion ID and a reply of up to 8 KiB without GitLab quick actions")
+	}
+	mr, err := deps.GitLab.MergeRequest(ctx, project, payload.MRIID)
+	if err != nil {
+		return "", userErr("merge request", project, err)
+	}
+	state := fmt.Sprintf("mr_iid=%d;head=%s;discussion=%s", payload.MRIID, mrHead(mr), payload.DiscussionID)
+	if !deps.LocalPublish {
+		return state, nil
+	}
+	if mrHead(mr) == "" {
+		return "", fmt.Errorf("GitLab has not reported the MR head")
+	}
+	d, err := deps.GitLab.Discussion(ctx, project, payload.MRIID, payload.DiscussionID)
+	if err != nil {
+		return "", userErr("discussion", project, err)
+	}
+	if d.ID != payload.DiscussionID || len(d.Notes) == 0 {
+		return "", fmt.Errorf("GitLab did not confirm the discussion")
+	}
+	for _, note := range d.Notes {
+		if strings.TrimSpace(note.Body) == strings.TrimSpace(payload.Body) {
+			return "", fmt.Errorf("the discussion already contains this reply")
+		}
+	}
+	return fmt.Sprintf("%s;last_note=%d;notes=%d;resolved=%t", state, d.Notes[len(d.Notes)-1].ID, len(d.Notes), d.ResolvedState()), nil
+}
+
+func containsQuickAction(body string) bool {
+	for line := range strings.SplitSeq(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "/") {
+			return true
+		}
+	}
+	return false
 }
 
 func stageResolveThread(ctx context.Context, deps Deps, sessionID string, in stageResolveInput) (*approval.Preview, error) {
@@ -326,12 +423,14 @@ func stageRebasePublish(ctx context.Context, deps Deps, sessionID string, in sta
 
 func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWriteInput) (*writeResult, error) {
 	op := approval.Operation(in.Operation)
-	if err := deps.Gate.Authorize(ctx, in.Project, policyOp(op)); err != nil {
+	if err := authorizeWrite(ctx, deps, in.Project, op); err != nil {
 		return nil, err
 	}
 
 	// Reconstruct payload + state exactly as staged; any difference fails.
 	var state string
+	var discussion discussionPayload
+	var discussionPosition *gitlab.DiscussionPosition
 	switch op {
 	case approval.OpCreateMR:
 		var p createMRPayload
@@ -362,28 +461,24 @@ func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWr
 		}
 		state = fmt.Sprintf("mr_iid=%d;head=%s", p.MRIID, mrHead(mr))
 	case approval.OpAddDiscussion:
-		var p discussionPayload
-		if err := decodePayload(in.Payload, &p); err != nil {
+		if err := decodePayload(in.Payload, &discussion); err != nil {
 			return nil, err
 		}
-		if _, err := deps.GitLab.MRVersionDiff(ctx, in.Project, p.MRIID, p.VersionID); err != nil {
-			return nil, userErr("MR diff version", in.Project, err)
-		}
-		mr, err := deps.GitLab.MergeRequest(ctx, in.Project, p.MRIID)
+		var err error
+		state, discussionPosition, err = discussionState(ctx, deps, in.Project, discussion)
 		if err != nil {
-			return nil, userErr("merge request", in.Project, err)
+			return nil, err
 		}
-		state = fmt.Sprintf("mr_iid=%d;version=%d;head=%s", p.MRIID, p.VersionID, mrHead(mr))
 	case approval.OpReply:
 		var p replyPayload
 		if err := decodePayload(in.Payload, &p); err != nil {
 			return nil, err
 		}
-		mr, err := deps.GitLab.MergeRequest(ctx, in.Project, p.MRIID)
+		var err error
+		state, err = replyState(ctx, deps, in.Project, p)
 		if err != nil {
-			return nil, userErr("merge request", in.Project, err)
+			return nil, err
 		}
-		state = fmt.Sprintf("mr_iid=%d;head=%s;discussion=%s", p.MRIID, mrHead(mr), p.DiscussionID)
 	case approval.OpResolveThread:
 		var p resolvePayload
 		if err := decodePayload(in.Payload, &p); err != nil {
@@ -441,32 +536,25 @@ func executeWrite(ctx context.Context, deps Deps, sessionID string, in executeWr
 		}
 		return &writeResult{Operation: string(op), MRIID: mr.IID, WebURL: mr.WebURL}, nil
 	case approval.OpAddDiscussion:
-		var p discussionPayload
-		_ = decodePayload(in.Payload, &p)
-		var pos *gitlab.DiscussionPosition
-		if p.NewPath != "" || p.OldPath != "" {
-			v, err := deps.GitLab.MRVersionDiff(ctx, in.Project, p.MRIID, p.VersionID)
-			if err != nil {
-				return nil, writeFailed(op, err)
-			}
-			pos = &gitlab.DiscussionPosition{
-				BaseSha: v.BaseCommitSha, StartSha: v.StartCommitSha, HeadSha: v.HeadCommitSha,
-				NewPath: p.NewPath, OldPath: p.OldPath, NewLine: p.NewLine, OldLine: p.OldLine,
-			}
-		}
-		d, err := deps.GitLab.CreateDiscussion(ctx, in.Project, p.MRIID, p.Body, pos)
+		d, err := deps.GitLab.CreateDiscussion(ctx, in.Project, discussion.MRIID, discussion.Body, discussionPosition)
 		if err != nil {
 			return nil, writeFailed(op, err)
 		}
-		return &writeResult{Operation: string(op), MRIID: p.MRIID, DiscussionID: d.ID}, nil
+		if d.ID == "" {
+			return nil, fmt.Errorf("approval consumed; GitLab did not confirm the new discussion, check the merge request before retrying")
+		}
+		return &writeResult{Operation: string(op), MRIID: discussion.MRIID, DiscussionID: d.ID}, nil
 	case approval.OpReply:
 		var p replyPayload
 		_ = decodePayload(in.Payload, &p)
-		d, err := deps.GitLab.AddDiscussionNote(ctx, in.Project, p.MRIID, p.DiscussionID, p.Body)
+		note, err := deps.GitLab.AddDiscussionNote(ctx, in.Project, p.MRIID, p.DiscussionID, p.Body)
 		if err != nil {
 			return nil, writeFailed(op, err)
 		}
-		return &writeResult{Operation: string(op), MRIID: p.MRIID, DiscussionID: d.ID, Notes: len(d.Notes)}, nil
+		if note.ID <= 0 {
+			return nil, fmt.Errorf("approval consumed; GitLab did not confirm the reply, check the discussion before retrying")
+		}
+		return &writeResult{Operation: string(op), MRIID: p.MRIID, DiscussionID: p.DiscussionID, NoteID: note.ID, Notes: 1}, nil
 	case approval.OpResolveThread:
 		var p resolvePayload
 		_ = decodePayload(in.Payload, &p)
@@ -503,6 +591,7 @@ type writeResult struct {
 	Operation    string `json:"operation"`
 	MRIID        int    `json:"mr_iid,omitempty"`
 	DiscussionID string `json:"discussion_id,omitempty"`
+	NoteID       int    `json:"note_id,omitempty"`
 	WebURL       string `json:"web_url,omitempty"`
 	Notes        int    `json:"notes,omitempty"`
 	Resolved     bool   `json:"resolved,omitempty"`

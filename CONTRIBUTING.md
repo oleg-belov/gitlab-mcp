@@ -2,12 +2,12 @@
 
 Thanks for considering a contribution. This project follows a simplified
 Gitflow: short-lived feature branches, rebased onto the integration branch
-(`main`), merged via merge requests.
+(`main`), merged via GitHub pull requests.
 
 ## Setup
 
 ```sh
-git clone <repository-url> && cd gitlab-mcp
+git clone https://github.com/oleg-belov/gitlab-mcp.git && cd gitlab-mcp
 mise install        # pinned Go toolchain and tools
 mise run check      # formatting, vet, docs structure
 mise run test       # unit tests (race detector on)
@@ -34,7 +34,7 @@ smoke test and advisory scan.
    `area(scope): summary`, e.g. `policy(GLM-15): reject unknown config keys`.
    Commits should each leave `mise run check` and `mise run test` green — they
    are the checkpoints of the change.
-5. **Open a merge request** targeting `main`, describing motivation, approach
+5. **Open a pull request** targeting `main`, describing motivation, approach
    and validation evidence.
 
 ## Review expectations

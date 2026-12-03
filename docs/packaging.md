@@ -12,7 +12,7 @@ Neither artifact contains a token or an organization policy file; the image
 build excludes docs, scripts and example fixtures. Both smoke checks run
 offline: `mise run smoke` (binary) and `mise run docker-smoke` (image:
 build + `--version` + preflight validate from a read-only mount + MCP
-initialize handshake through the container).
+discovery through the container).
 
 ## Identity of a build
 
@@ -23,6 +23,8 @@ revision printed at startup — a policy change without an artifact change is
 still a deployment change.
 
 ## Registering with an MCP client
+
+Use a client that supports MCP `2026-07-28`.
 
 The standard `serve` launches below read the operator configuration file and
 the credential from the environment variable named by `gitlab.tokenEnv`.

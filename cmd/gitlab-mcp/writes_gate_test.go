@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/capabilities"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
+	"github.com/oleg-belov/gitlab-mcp/internal/tools"
 )
 
 const gatePolicy = `

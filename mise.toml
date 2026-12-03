@@ -31,7 +31,7 @@ run = """
 """
 
 [tasks.smoke]
-description = "MCP initialize handshake against the built binary"
+description = "MCP discovery against the built binary"
 depends = ["build"]
 run = "scripts/mcp-smoke.sh"
 
@@ -54,7 +54,7 @@ description = "Build the container image (same revision as the binary)"
 run = "docker build -t gitlab-mcp:dev ."
 
 [tasks.docker-smoke]
-description = "Container smoke test: image build + MCP handshake + read-only config mount"
+description = "Container smoke test: image build + MCP discovery + read-only config mount"
 run = "scripts/docker-smoke.sh"
 
 [tasks.egress-check]

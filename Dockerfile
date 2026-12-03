@@ -18,7 +18,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" \
 FROM alpine:3.22
 RUN apk add --no-cache git ca-certificates \
     && addgroup -S app \
-    && adduser -S -G app app
+    && adduser -S -G app app \
+    && mkdir -m 1777 /workday
 COPY --from=build /out/gitlab-mcp /gitlab-mcp
 USER app:app
 # stdout is MCP protocol traffic; diagnostics go to stderr.

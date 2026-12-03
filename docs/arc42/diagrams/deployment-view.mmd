@@ -28,6 +28,12 @@ flowchart TB
         localClient -->|"Launches server [stdio MCP]"| publish
         operator -->|"Approves one preview [local filesystem]"| ledger
         publish -->|"Records and consumes approval [mounted filesystem]"| ledger
+        connector["Workday connector container<br/>[gitlab-mcp connect-local]"]
+        workday["Workday publishing container<br/>[gitlab-mcp serve-local-publish]"]
+        keychain -->|"Supplies one approved credential [private stdin pipe]"| workday
+        localClient -->|"Launches per-chat connection [stdio MCP]"| connector
+        connector -->|"Connects to workday [private Unix socket]"| workday
+        workday -->|"Records separate chat approvals [mounted filesystem]"| ledger
     end
 
     subgraph shared["Shared HTTPS profile"]
@@ -44,4 +50,5 @@ flowchart TB
     stdio -->|"GitLab REST [HTTPS]"| gitlab
     review -->|"GitLab REST [HTTPS]"| gitlab
     publish -->|"Git and GitLab REST [HTTPS]"| gitlab
+    workday -->|"Git and GitLab REST [HTTPS]"| gitlab
     web -->|"GitLab REST [HTTPS]"| gitlab

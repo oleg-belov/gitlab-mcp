@@ -44,6 +44,7 @@ is tracked under [GLM-17](../backlog/README.md#glm-17--import-an-operator-select
 | One self-managed GitLab origin and organization policy per process | GitLab REST destinations and allowed projects come from operator configuration. Shared callers use the same policy with the selected GitLab identity. |
 | Organization policy narrows GitLab permissions | A tool needs an allowed project and operation. GitLab remains the authority for the token's actual access and protected refs. |
 | Stdio is the first client profile. Shared HTTPS is a read-only extension. | The stdio host manages the child process and reserves stdout for MCP. HTTPS delegates caller authentication to the organization gateway. |
+| Clients use MCP `2026-07-28` | Each request carries the protocol version and client capabilities. Native approval uses a form input request to continue the staging call. |
 | Human confirmation must be independent of agent execution | The operator controls a separate approval CLI and ledger. The proposed deployment must qualify the separation and the exact preview shown in the chosen host. |
 | Remote-only branch handoff for the contributor profile | The operator pushes the starting branch with their own Git tooling. The worker design fetches into a managed workspace. |
 | Public build and CI | Go and the MCP SDK are pinned through [mise.toml](../../mise.toml) and [go.mod](../../go.mod). The normal source checks use public dependencies and synthetic fixtures. |
@@ -51,6 +52,9 @@ is tracked under [GLM-17](../backlog/README.md#glm-17--import-an-operator-select
 [ADR-0001](adr/0001-first-supported-profile.md) records the candidate client,
 GitLab release and runtime. [ADR-0002](adr/0002-shared-https-credentials.md)
 records the HTTPS extension.
+
+The public repository and Go module use `github.com/oleg-belov/gitlab-mcp`.
+[Source repository](https://github.com/oleg-belov/gitlab-mcp)
 
 ## 3. Context and Scope
 
@@ -163,9 +167,13 @@ interaction and its transport. Stdio and HTTPS are alternative server modes.
 
 1. The client selects an allowlisted GitLab project and an MR. The server checks
    the read operation and GitLab project access for the selected credential.
-2. `get_merge_request` supplies MR metadata and diff refs. The client can select
-   a version from `list_mr_versions` and pass it to `get_mr_diff` to ground the
-   review. `list_mr_discussions` returns discussion and resolution information.
+2. The server advertises the `review_mr` workflow and marks its read tools
+   as read-only for MCP clients.
+   `get_merge_request` supplies the description and diff refs. The client
+   pins the review to the base and head returned by `get_mr_diff` for the
+   selected version. `list_mr_discussions` includes open and resolved threads
+   so the reviewer can check findings against earlier discussion before
+   reporting them. Posting needs a separate request and approval.
 3. For branch review, `compare` uses the policy default when the request omits a
    target. An explicit target must be in the project's permitted list.
 4. The server bounds lists, text and diffs. Use the reported revision and
@@ -226,8 +234,11 @@ GitLab. Solid arrows show calls. Dashed arrows show responses.
    records a binding. The preview returns the request ID, exact payload,
    revision, state summary and expiration. At this point there has been
    no remote mutation.
-2. The operator reviews the preview and records confirmation using the
-   approval CLI on the separate operator surface.
+2. In the native approval profile, the MCP client displays the preview and
+   submits the operator's decision with the continuation for the same tool
+   and arguments on the same connection. The server records acceptance on
+   the original binding and returns the approved preview. The contributor
+   profile records confirmation through the operator CLI.
 3. `execute_write` gets the request ID and the preview payload, checks
    capabilities again and reconstructs the operation's state from GitLab.
    The store verifies session, project, operation, payload digest, policy
@@ -242,7 +253,10 @@ GitLab. Solid arrows show calls. Dashed arrows show responses.
 
 Inline discussion execution checks the MR head against the binding and uses
 the chosen diff version's base, start and head SHAs to construct the line
-position. The ledger marks consumption before the GitLab outcome is known.
+position. Local publishers with the `comment` policy, including workday
+connections, can stage new discussions and replies. Local inline anchors
+must match the current MR diff refs at staging and execution. The ledger
+marks consumption before the GitLab outcome is known.
 [Approval path](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) ·
 [MR and discussion operations](../backlog/README.md#glm-11--implement-mr-and-discussion-writes)
 
@@ -339,6 +353,12 @@ flowchart TB
         localClient -->|"Launches server [stdio MCP]"| publish
         operator -->|"Approves one preview [local filesystem]"| ledger
         publish -->|"Records and consumes approval [mounted filesystem]"| ledger
+        connector["Workday connector container<br/>[gitlab-mcp connect-local]"]
+        workday["Workday publishing container<br/>[gitlab-mcp serve-local-publish]"]
+        keychain -->|"Supplies one approved credential [private stdin pipe]"| workday
+        localClient -->|"Launches per-chat connection [stdio MCP]"| connector
+        connector -->|"Connects to workday [private Unix socket]"| workday
+        workday -->|"Records separate chat approvals [mounted filesystem]"| ledger
     end
 
     subgraph shared["Shared HTTPS profile"]
@@ -355,6 +375,7 @@ flowchart TB
     stdio -->|"GitLab REST [HTTPS]"| gitlab
     review -->|"GitLab REST [HTTPS]"| gitlab
     publish -->|"Git and GitLab REST [HTTPS]"| gitlab
+    workday -->|"Git and GitLab REST [HTTPS]"| gitlab
     web -->|"GitLab REST [HTTPS]"| gitlab
 ```
 
@@ -365,8 +386,9 @@ access to the private backend environment to the gateway path.
 | Profile | Runtime and state | Qualification |
 | --- | --- | --- |
 | Local stdio review | One Go process per launch, standalone or in Docker. Reads policy and a startup token, and writes protocol traffic to stdout. The normal review path uses no ledger or repository mount. | SDK and packaging smoke evidence exists. Live read qualification is tracked in [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
-| Keychain-approved local review | The Mac launch confirms access to a Keychain item and sends the credential to one Docker stdio process through a private pipe. Verified GitLab access for a single read-only project activates the connection for up to 15 minutes. The process keeps the credential in memory and exits on disconnect or expiry. | Live client and GitLab qualification is tracked in [GLM-19](../backlog/README.md#glm-19--approve-one-local-read-only-session). |
-| Keychain-approved local publishing | A separate Docker stdio process prepares a commit in a temporary bare workspace. The operator CLI records one approval in the mounted ledger before Git push and MR creation. | [GLM-17](../backlog/README.md#glm-17--import-an-operator-selected-local-commit-for-first-push) records fixture and live evidence. |
+| Keychain-approved local review | The Mac launch confirms access to a Keychain item and sends the credential to one Docker stdio process through a private pipe. The approved connection defaults to 15 minutes. The operator can configure up to eight hours. The process keeps the credential in memory and exits on disconnect or expiry. | Live client and GitLab qualification is tracked in [GLM-19](../backlog/README.md#glm-19--approve-one-local-read-only-session). |
+| Keychain-approved local publishing | A separate Docker stdio process prepares commits in a temporary bare workspace. Each first push, existing branch update, new discussion, and reply requires its own approval in the mounted ledger. | [GLM-17](../backlog/README.md#glm-17--import-an-operator-selected-local-commit-for-first-push) records fixture and live evidence. |
+| Keychain-approved workday | The operator starts one publishing process. Network-disabled connectors share its private Docker socket while keeping a different approval binding for each chat. The workday expires at a fixed deadline. | [GLM-19](../backlog/README.md#glm-19--approve-one-local-read-only-session) records fixture evidence and live qualification. |
 | Shared HTTPS review | A private Go listener serving `/mcp`, plus an external gateway. The backend loads policy, certificates and an optional server token at startup. It uses stateless MCP. | Local mTLS fixtures and CLI initialization are recorded. Live gateway and GitLab acceptance remains open in [GLM-18](../backlog/README.md#glm-18--serve-shared-https-review-with-user-credentials). |
 | Contributor profile | Docker launch with restricted egress for the server and its Git children, an operator-owned ledger directory, and managed writable Git storage. The image carries native git; the process attaches the workspace only when launched with the double opt-in (`--approval-store` + `--enable-writes` plus `--workspace-dir`). | Local network isolation, component tests and MCP-level registration tests cover parts of the design. End-to-end rebase through the containerized entry point against real GitLab remains unexercised. Qualification remains under [GLM-09](../backlog/README.md#glm-09--verify-gitlab-only-runtime-egress), [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) and [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase). |
 
@@ -386,10 +408,17 @@ available if the GitLab project and resource checks succeed. Writes need fresh
 scope evidence and sufficient project role. The Keychain-approved local profile
 can verify read access with a one-branch request when a private or internal
 project response has no membership level. GitLab authorizes each subsequent
-resource request. The local publishing profile authorizes only the new-branch
-workflow. It checks the configured project and target, verifies access to
-GitLab's push service, and binds the prepared commit and MR to an operator
-approval. GitLab authorizes each write at execution.
+resource request. The local publishing profile checks the configured project,
+feature prefix and push service before asking for approval. A first push binds
+the prepared commit and MR details. An update binds the existing MR, current
+source head and the exact local commit. The push lease requires that head
+to remain current. A policy that enables `comment` also exposes replies to
+existing discussions, with a separate approval bound to the MR head, thread
+and reply. Local publishing can request confirmation through a trusted
+MCP client that supports form elicitation. The server records the client's
+acceptance against the existing preview, and checks the session, immutable
+payload and current GitLab state before execution. GitLab authorizes each
+write at execution.
 [Local publishing decision](adr/0005-local-publish-approval.md)
 
 Discovery is separate from
@@ -452,6 +481,8 @@ The [ADR index](adr/README.md) records decision status.
 
 [ADR-0005](adr/0005-local-publish-approval.md) adds the separate opt-in local
 publishing profile and its approval boundary.
+[ADR-0006](adr/0006-local-workday-session.md) shares one approved GitLab
+credential across local connections with a fixed deadline.
 
 ## 10. Quality Requirements
 

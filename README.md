@@ -63,7 +63,7 @@ mise install        # pinned toolchain + tools
 mise run check      # formatting, vet, docs structure checks
 mise run test       # unit tests with race detector
 mise run build      # -> bin/gitlab-mcp
-mise run smoke      # MCP initialize handshake against the built binary
+mise run smoke      # MCP discovery against the built binary
 ```
 
 Choose a launch example for your client.

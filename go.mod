@@ -1,4 +1,4 @@
-module github.com/gitlab-mcp/gitlab-mcp
+module github.com/oleg-belov/gitlab-mcp
 
 go 1.27.0
 

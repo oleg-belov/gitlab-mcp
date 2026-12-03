@@ -95,7 +95,7 @@ func TestPromptsDiscoveredAndGrounded(t *testing.T) {
 		}
 	}
 
-	// Review prompt grounds severity discipline.
+	// Review instructions bring both kinds of discussions into report-only review.
 	res, err = h.client.GetPrompt(context.Background(), &mcp.GetPromptParams{
 		Name:      "review_mr",
 		Arguments: map[string]string{"project": "platform/sandbox", "mr_iid": "1"},
@@ -104,8 +104,22 @@ func TestPromptsDiscoveredAndGrounded(t *testing.T) {
 		t.Fatalf("GetPrompt(review): %v", err)
 	}
 	text = res.Messages[0].Content.(*mcp.TextContent).Text
-	if !strings.Contains(text, "base_sha") || !strings.Contains(text, "[P0]") {
-		t.Fatalf("review prompt not grounded: %s", text)
+	for _, want := range []string{
+		"get_merge_request", "description", "get_mr_diff", "base_sha", "head_sha",
+		"list_mr_discussions", "open and resolved", "underlying issue",
+		"Leave resolved issues closed", "missing or truncated", "[P0]",
+		"Report findings in chat by default", "explicitly asks to post",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("review prompt missing %q", want)
+		}
+	}
+	_, err = h.client.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "review_mr",
+		Arguments: map[string]string{"project": "outside/allowlist", "mr_iid": "1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "allowlist") {
+		t.Fatalf("review prompt outside the allowlist: %v", err)
 	}
 
 	// Missing required arguments fail cleanly.

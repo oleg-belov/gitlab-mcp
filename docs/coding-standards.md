@@ -9,7 +9,7 @@ For general Go conventions, follow the surrounding code and the
 ## Development workflow
 
 - Simplified Gitflow: short-lived `feature/<topic>` branches, rebased onto the
-  integration branch `main`, merged via merge requests. No merge commits from
+  integration branch `main`, merged via pull requests. No merge commits from
   feature work; linear history on `main`.
 - Work in small behavior slices; each commit passes `mise run check && mise run
   test`. Commits are the change's checkpoints — keep them reviewable and

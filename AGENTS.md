@@ -13,7 +13,7 @@ Concise entry point. The full public rules live in
 | Structural checks (gofmt, vet, docs) | `mise run check` |
 | Tests (race detector) | `mise run test` |
 | Build binary | `mise run build` → `bin/gitlab-mcp` |
-| MCP initialize smoke test | `mise run smoke` |
+| MCP discovery smoke test | `mise run smoke` |
 | Dependency advisory scan | `mise run advisories` |
 | Full CI sequence | `mise run ci` |
 

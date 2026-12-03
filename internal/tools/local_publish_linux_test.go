@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -14,12 +15,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/approval"
+	"github.com/oleg-belov/gitlab-mcp/internal/capabilities"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
 )
 
 func TestLocalPublishThroughMCP(t *testing.T) {
@@ -30,6 +31,7 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	const project = "platform/sandbox"
 	const branch = "feature/fixture"
 	const patch = "diff --git a/fixture.txt b/fixture.txt\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-before\n+after\n"
+	const reply = "Verified the fixture change."
 	root := t.TempDir()
 	remote := filepath.Join(root, project+".git")
 	source := t.TempDir()
@@ -55,7 +57,8 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	base := git(source, "rev-parse", "HEAD")
 	git(source, "push", remote, "master")
 
-	var created atomic.Int64
+	var created, replies atomic.Int64
+	var branchProtected atomic.Bool
 	path := filepath.Join(git(root, "--exec-path"), "git-http-backend")
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Skip("git-http-backend required (Alpine git-daemon package)")
@@ -96,7 +99,37 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": ref, "commit": map[string]string{"id": strings.TrimSpace(string(head))}})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": ref, "protected": branchProtected.Load(),
+				"commit": map[string]string{"id": strings.TrimSpace(string(head))},
+			})
+		case apiPath + "/merge_requests/7":
+			cmd := exec.Command("git", "rev-parse", "--verify", "refs/heads/"+branch)
+			cmd.Dir = remote
+			head, err := cmd.Output()
+			if err != nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(gitlab.MergeRequest{
+				IID: 7, State: "opened", SourceProjectID: 1, TargetProjectID: 1, SourceBranch: branch, TargetBranch: "master",
+				DiffRefs: &gitlab.DiffRefs{HeadSha: strings.TrimSpace(string(head))},
+			})
+		case apiPath + "/merge_requests/7/discussions/thread":
+			notes := []gitlab.Note{{ID: 1, Body: "Review request", Resolvable: true}}
+			if replies.Load() > 0 {
+				notes = append(notes, gitlab.Note{ID: 2, Body: reply})
+			}
+			_ = json.NewEncoder(w).Encode(gitlab.Discussion{ID: "thread", Notes: notes})
+		case apiPath + "/merge_requests/7/discussions/thread/notes":
+			var body map[string]string
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil || body["body"] != reply {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			replies.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(gitlab.Note{ID: 2, Body: reply})
 		case apiPath + "/merge_requests":
 			var request gitlab.CreateMRInput
 			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil ||
@@ -126,7 +159,6 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	}
 	policy := strings.NewReplacer(
 		"  tokenEnv: GITLAB_MCP_TOKEN\n", "",
-		"[read, comment, write_branch, create_mr]", "[read, write_branch, create_mr]",
 		"permitted: [main, release/18.5]", "default: master\n      permitted: [master, release/18.5]",
 	).Replace(writesPolicy)
 	eff, err := config.Parse([]byte(policy))
@@ -137,7 +169,7 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps := Deps{Effective: eff, GitLab: client, Ledger: ledger, Gate: capabilities.NewLocalReviewGate(eff, client)}
+	deps := Deps{Effective: eff, GitLab: client, Ledger: ledger, Gate: capabilities.NewLocalReviewGate(eff, client), LocalPublish: true}
 	publisher, err := gitwork.NewLocalPublisher(ctx, t.TempDir(), origin+"/"+project+".git", token,
 		"Fixture", "fixture@example.invalid", caPath)
 	if err != nil {
@@ -176,19 +208,27 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 		RequestID string         `json:"request_id"`
 		Payload   map[string]any `json:"payload"`
 	}
-	stage := func(destination string) previewBinding {
+	readPreview := func(name string, args any) previewBinding {
 		t.Helper()
-		result := call("stage_local_patch", localPublishInput{
-			Project: project, Branch: destination, Patch: patch,
-			Message: "fixture commit", Title: "Fixture MR",
-		}, false)
+		result := call(name, args, false)
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var preview previewBinding
-		if err := json.Unmarshal(raw, &preview); err != nil || preview.Payload["base"] != base {
-			t.Fatalf("wrong prepared base: %s (%v)", raw, err)
+		if err := json.Unmarshal(raw, &preview); err != nil {
+			t.Fatal(err)
+		}
+		return preview
+	}
+	stage := func(destination string) previewBinding {
+		t.Helper()
+		preview := readPreview("stage_local_patch", localPublishInput{
+			Project: project, Branch: destination, Patch: patch,
+			Message: "fixture commit", Title: "Fixture MR",
+		})
+		if preview.Payload["base"] != base {
+			t.Fatalf("wrong prepared base: %+v", preview.Payload)
 		}
 		return preview
 	}
@@ -225,4 +265,68 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 		t.Fatalf("competing branch must stay at %s with one MR, got head %s and %d MRs", base, head, created.Load())
 	}
 
+	git(source, "fetch", remote, branch)
+	git(source, "checkout", "--detach", "FETCH_HEAD")
+	if err := os.WriteFile(filepath.Join(source, "fixture.txt"), []byte("updated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(source, "-c", "user.name=Local author", "-c", "user.email=local@example.invalid", "commit", "-am", "exact local commit")
+	localHead := git(source, "rev-parse", "HEAD")
+	input := localUpdateInput{
+		Project: project, MRIID: 7, Head: localHead,
+		CommitObject: base64.StdEncoding.EncodeToString([]byte(git(source, "cat-file", "commit", "HEAD") + "\n")),
+		Patch:        git(source, "diff", "--binary", "--full-index", "HEAD^", "HEAD") + "\n",
+	}
+	branchProtected.Store(true)
+	call("stage_local_update", input, true)
+	branchProtected.Store(false)
+	updated := readPreview("stage_local_update", input)
+	updateExecute := executeWriteInput{RequestID: updated.RequestID, Project: project, Operation: string(publishLocalUpdate), Payload: updated.Payload}
+	call("execute_local_update", updateExecute, true)
+	if head := git(remote, "rev-parse", "refs/heads/"+branch); head != preview.Payload["head"] {
+		t.Fatal("unapproved update changed the source branch")
+	}
+	if err := ledger.Approve(updated.RequestID, "operator", "fixture", eff.Revision); err != nil {
+		t.Fatal(err)
+	}
+	git(remote, "update-ref", "refs/heads/"+branch, base)
+	call("execute_local_update", updateExecute, true)
+	if head := git(remote, "rev-parse", "refs/heads/"+branch); head != base {
+		t.Fatalf("stale update changed the source branch to %s", head)
+	}
+	git(remote, "update-ref", "refs/heads/"+branch, preview.Payload["head"].(string))
+	branchProtected.Store(true)
+	call("execute_local_update", updateExecute, true)
+	branchProtected.Store(false)
+	call("execute_local_update", updateExecute, false)
+	call("execute_local_update", updateExecute, true)
+	if head := git(remote, "rev-parse", "refs/heads/"+branch); head != localHead || created.Load() != 1 {
+		t.Fatalf("expected the original local SHA and one MR, got %s and %d MRs", head, created.Load())
+	}
+
+	replyInput := stageReplyInput{Project: project, MRIID: 7, DiscussionID: "thread", Body: reply}
+	call("stage_reply", stageReplyInput{Project: project, MRIID: 7, DiscussionID: "thread", Body: "/merge"}, true)
+	stagedReply := readPreview("stage_reply", replyInput)
+	replyExecute := executeWriteInput{RequestID: stagedReply.RequestID, Project: project, Operation: string(approval.OpReply), Payload: stagedReply.Payload}
+	call("execute_write", replyExecute, true)
+	if replies.Load() != 0 {
+		t.Fatal("unapproved reply reached GitLab")
+	}
+	if err := ledger.Approve(stagedReply.RequestID, "operator", "fixture", eff.Revision); err != nil {
+		t.Fatal(err)
+	}
+	replyResult := call("execute_write", replyExecute, false)
+	rawReply, err := json.Marshal(replyResult.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var confirmation writeResult
+	if err := json.Unmarshal(rawReply, &confirmation); err != nil || confirmation.NoteID != 2 || confirmation.DiscussionID != "thread" {
+		t.Fatalf("unexpected reply confirmation: %+v (%v)", confirmation, err)
+	}
+	call("execute_write", replyExecute, true)
+	call("stage_reply", replyInput, true)
+	if replies.Load() != 1 {
+		t.Fatalf("expected one reply, got %d", replies.Load())
+	}
 }

@@ -14,18 +14,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/approval"
+	"github.com/oleg-belov/gitlab-mcp/internal/capabilities"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
+	"github.com/oleg-belov/gitlab-mcp/internal/tools"
 )
 
 const (
-	localApprovalWait  = 3 * time.Minute
-	localReviewTTL     = 15 * time.Minute
-	maxLocalTokenBytes = 1024
+	localApprovalWait      = 3 * time.Minute
+	defaultLocalSessionTTL = 15 * time.Minute
+	maxLocalSessionTTL     = 8 * time.Hour
+	maxLocalTokenBytes     = 1024
 )
 
 var localReviewToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
@@ -34,16 +35,18 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 	publish := mode == "serve-local-publish"
 	flags := flag.NewFlagSet(mode, flag.ContinueOnError)
 	configPath := flags.String("config", "", "policy for one project (required)")
-	var store, prefix, name, email string
-	var enableWrites bool
+	var store, prefix, name, email, workdaySocket string
+	var enableWrites, clientApproval bool
 	if publish {
 		flags.StringVar(&store, "approval-store", "", "operator-only approval ledger directory")
 		flags.StringVar(&prefix, "branch-prefix", "feature/", "required destination branch prefix")
 		flags.StringVar(&name, "author-name", "", "operator-configured Git author name")
 		flags.StringVar(&email, "author-email", "", "operator-configured Git author email")
 		flags.BoolVar(&enableWrites, "enable-writes", false, "enable the approved local publish workflow")
+		flags.BoolVar(&clientApproval, "client-approval", false, "request write confirmation from the trusted MCP client")
+		flags.StringVar(&workdaySocket, "workday-socket", "", "owner-only Unix socket shared by Codex chats")
 	}
-	duration := flags.Duration("session-duration", localReviewTTL, "approved connection lifetime, at most 15m")
+	duration := flags.Duration("session-duration", defaultLocalSessionTTL, "approved connection lifetime, at most 8h")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -53,8 +56,11 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 	if *configPath == "" || flags.NArg() != 0 {
 		return fmt.Errorf("%s requires --config", mode)
 	}
-	if *duration <= 0 || *duration > localReviewTTL {
-		return fmt.Errorf("%s --session-duration must be greater than zero and at most 15m", mode)
+	if *duration <= 0 || *duration > maxLocalSessionTTL {
+		return fmt.Errorf("%s --session-duration must be greater than zero and at most 8h", mode)
+	}
+	if workdaySocket != "" && !clientApproval {
+		return errors.New("--workday-socket requires --client-approval")
 	}
 	eff, err := config.Load(*configPath)
 	if err != nil {
@@ -72,9 +78,9 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 			!strings.HasSuffix(prefix, "/") || gitwork.ValidateRef(prefix+"probe") != nil {
 			return errors.New("serve-local-publish requires --enable-writes, an approval store, a valid branch prefix, and Git author identity")
 		}
-		if len(rules.Operations) != 3 || !rules.Operations[config.OpWriteBranch] ||
+		if !rules.Operations[config.OpWriteBranch] ||
 			!rules.Operations[config.OpCreateMR] || rules.RequiredApprovals != 1 {
-			return errors.New("serve-local-publish requires read, write_branch and create_mr with one approval")
+			return errors.New("serve-local-publish requires read, write_branch and create_mr with one approval; comment is optional")
 		}
 		if !strings.Contains(rules.ID, "/") || eff.File.Gitlab.Proxy != "" || runtime.GOOS != "linux" {
 			return errors.New("serve-local-publish requires a project path, direct HTTPS, and the Linux Docker image")
@@ -97,17 +103,19 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 		return err
 	}
 
-	session, end := context.WithTimeout(ctx, *duration)
+	deadline := time.Now().UTC().Add(*duration)
+	session, end := context.WithDeadline(ctx, deadline)
 	defer end()
 	client, err := newGitLabClient(eff, token)
 	if err != nil {
 		return err
 	}
 	deps := tools.Deps{
-		Effective:    eff,
-		GitLab:       client,
-		Gate:         capabilities.NewLocalReviewGate(eff, client),
-		LocalPublish: publish,
+		Effective:      eff,
+		GitLab:         client,
+		Gate:           capabilities.NewLocalReviewGate(eff, client),
+		LocalPublish:   publish,
+		ClientApproval: clientApproval,
 	}
 	project := eff.Projects[0].ID
 	check, cancel := context.WithTimeout(session, 12*time.Second)
@@ -137,7 +145,15 @@ func runLocalSession(ctx context.Context, mode string, args []string) error {
 		}
 		tools.RegisterLocalPublish(server, deps, publisher, prefix)
 	}
-	deadline, _ := session.Deadline()
+	if workdaySocket != "" {
+		listener, err := openWorkdayListener(workdaySocket)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		slog.Info("GitLab workday enabled", "project", project, "expires", deadline.Local())
+		return serveWorkday(session, deadline, listener.UnixListener, server)
+	}
 	slog.Info("local session started", "profile", mode, "project", project, "expires", deadline)
 	err = server.Run(session, &mcp.IOTransport{
 		Reader: struct {

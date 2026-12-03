@@ -53,17 +53,19 @@ type Diff struct {
 
 // MergeRequest is the MR detail view.
 type MergeRequest struct {
-	ID           int       `json:"id"`
-	IID          int       `json:"iid"`
-	Title        string    `json:"title"`
-	Description  string    `json:"description"`
-	State        string    `json:"state"`
-	SourceBranch string    `json:"source_branch"`
-	TargetBranch string    `json:"target_branch"`
-	DiffRefs     *DiffRefs `json:"diff_refs"`
-	WebURL       string    `json:"web_url"`
-	Draft        bool      `json:"draft"`
-	MergeStatus  string    `json:"merge_status"`
+	ID              int       `json:"id"`
+	IID             int       `json:"iid"`
+	Title           string    `json:"title"`
+	Description     string    `json:"description"`
+	State           string    `json:"state"`
+	SourceProjectID int       `json:"source_project_id"`
+	TargetProjectID int       `json:"target_project_id"`
+	SourceBranch    string    `json:"source_branch"`
+	TargetBranch    string    `json:"target_branch"`
+	DiffRefs        *DiffRefs `json:"diff_refs"`
+	WebURL          string    `json:"web_url"`
+	Draft           bool      `json:"draft"`
+	MergeStatus     string    `json:"merge_status"`
 }
 
 // DiffRefs pins the exact base/head/start under review.
@@ -347,13 +349,14 @@ func (c *Client) UpdateMR(ctx context.Context, project string, iid int, title, d
 
 // DiscussionPosition anchors a note to the reviewed diff version.
 type DiscussionPosition struct {
-	BaseSha  string `json:"base_sha"`
-	StartSha string `json:"start_sha"`
-	HeadSha  string `json:"head_sha"`
-	NewPath  string `json:"new_path"`
-	OldPath  string `json:"old_path,omitempty"`
-	NewLine  *int   `json:"new_line,omitempty"`
-	OldLine  *int   `json:"old_line,omitempty"`
+	PositionType string `json:"position_type"`
+	BaseSha      string `json:"base_sha"`
+	StartSha     string `json:"start_sha"`
+	HeadSha      string `json:"head_sha"`
+	NewPath      string `json:"new_path"`
+	OldPath      string `json:"old_path,omitempty"`
+	NewLine      *int   `json:"new_line,omitempty"`
+	OldLine      *int   `json:"old_line,omitempty"`
 }
 
 // CreateDiscussion opens an MR discussion, optionally anchored to a diff
@@ -376,8 +379,8 @@ func (c *Client) CreateDiscussion(ctx context.Context, project string, iid int, 
 }
 
 // AddDiscussionNote replies to an existing discussion.
-func (c *Client) AddDiscussionNote(ctx context.Context, project string, iid int, discussionID, body string) (*Discussion, error) {
-	var out Discussion
+func (c *Client) AddDiscussionNote(ctx context.Context, project string, iid int, discussionID, body string) (*Note, error) {
+	var out Note
 	enc, err := json.Marshal(map[string]any{"body": body})
 	if err != nil {
 		return nil, err

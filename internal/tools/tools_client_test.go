@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
 )
 
 // TestClientDiscoversToolsAndResource: a real MCP client (the SDK's own)
@@ -26,6 +26,9 @@ func TestClientDiscoversToolsAndResource(t *testing.T) {
 	}
 	for _, tl := range list.Tools {
 		if _, ok := want[tl.Name]; ok {
+			if tl.Annotations == nil || !tl.Annotations.ReadOnlyHint {
+				t.Errorf("read tool %q lacks a read-only annotation", tl.Name)
+			}
 			want[tl.Name] = true
 		}
 	}
@@ -80,6 +83,14 @@ func TestMergeRequestShowsExactBaseHead(t *testing.T) {
 		out["target_branch"] != "main" {
 		t.Fatalf("MR base/head not surfaced: %v", out)
 	}
+	if out["description"] != "Explain the change and the test evidence." || out["description_truncated"] != nil {
+		t.Fatalf("unexpected MR description: %v", out)
+	}
+	long := call(t, h, "get_merge_request", map[string]any{"project": "platform/sandbox", "mr_iid": 2})
+	description, _ := long["description"].(string)
+	if len(description) != maxTextBytes || long["description_truncated"] != true {
+		t.Fatalf("MR description length = %d, truncated = %v", len(description), long["description_truncated"])
+	}
 
 	msg := callErr(t, h, "get_merge_request", map[string]any{"project": "platform/sandbox", "mr_iid": 99})
 	if !strings.Contains(msg, "not found") {
@@ -117,10 +128,12 @@ func TestDiscussionsExposeResolutionStatus(t *testing.T) {
 	var disc []struct {
 		ID    string `json:"id"`
 		Notes []struct {
-			Body       string `json:"body"`
-			Resolved   bool   `json:"resolved"`
-			ResolvedBy string `json:"resolved_by"`
-			Position   *struct {
+			Body          string `json:"body"`
+			BodyTruncated bool   `json:"body_truncated"`
+			Resolvable    bool   `json:"resolvable"`
+			Resolved      bool   `json:"resolved"`
+			ResolvedBy    string `json:"resolved_by"`
+			Position      *struct {
 				NewPath string `json:"new_path"`
 				NewLine *int   `json:"new_line"`
 			} `json:"position"`
@@ -132,11 +145,14 @@ func TestDiscussionsExposeResolutionStatus(t *testing.T) {
 	if len(disc) != 3 {
 		t.Fatalf("expected 3 discussions: %s", buf)
 	}
-	if disc[0].Notes[0].Resolved {
+	if !disc[0].Notes[0].Resolvable || disc[0].Notes[0].Resolved {
 		t.Fatal("d1 must be unresolved")
 	}
 	if !disc[1].Notes[0].Resolved || disc[1].Notes[0].ResolvedBy != "maintainer" {
 		t.Fatalf("d2 resolution provenance missing: %s", buf)
+	}
+	if note := disc[1].Notes[0]; !note.BodyTruncated || len(note.Body) != maxTextBytes {
+		t.Fatalf("d2 note body length = %d, truncated = %v", len(note.Body), note.BodyTruncated)
 	}
 	if disc[2].Notes[0].Position == nil || disc[2].Notes[0].Position.NewPath != "a.go" || disc[2].Notes[0].Position.NewLine == nil {
 		t.Fatalf("inline anchor missing: %s", buf)

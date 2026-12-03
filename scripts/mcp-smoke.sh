@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
-# MCP initialize handshake smoke test against the built binary (GLM-04).
-# Proves: the binary completes an MCP initialize exchange and stdout is
-# reserved for protocol traffic (diagnostics live on stderr).
+# Verify the built server answers MCP discovery and reserves stdout for
+# protocol traffic. An optional command runs the server in a container.
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
-bin="${GITLAB_MCP_BIN:-bin/gitlab-mcp}"
-if [ ! -x "$bin" ]; then
-  echo "smoke: $bin is missing or not executable — run 'mise run build' first" >&2
-  exit 1
+if [ "$#" -eq 0 ]; then
+  bin="${GITLAB_MCP_BIN:-bin/gitlab-mcp}"
+  if [ ! -x "$bin" ]; then
+    echo "smoke: $bin is missing or not executable — run 'mise run build' first" >&2
+    exit 1
+  fi
+  set -- "$bin"
 fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0.0.0"}}}'
+request='{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 
 # hold stdin open briefly: closing it immediately races the response flush
-( printf '%s\n' "$request"; sleep 1 ) | "$bin" > "$tmp/stdout.log" 2> "$tmp/stderr.log"
+( printf '%s\n' "$request"; sleep 1 ) | "$@" > "$tmp/stdout.log" 2> "$tmp/stderr.log"
 
 if [ ! -s "$tmp/stdout.log" ]; then
   echo "smoke: no response on stdout" >&2
@@ -42,7 +44,11 @@ case "$frame" in
 esac
 case "$frame" in
   *'"name":"gitlab-mcp"'*) ;;
-  *) echo "smoke: initialize result did not announce gitlab-mcp: $frame" >&2; exit 1 ;;
+  *) echo "smoke: discovery result did not announce gitlab-mcp: $frame" >&2; exit 1 ;;
+esac
+case "$frame" in
+  *'"supportedVersions":["2026-07-28"]'*) ;;
+  *) echo "smoke: expected MCP 2026-07-28 as the sole supported version: $frame" >&2; exit 1 ;;
 esac
 
 if grep -qi 'panic\|fatal' "$tmp/stderr.log"; then
@@ -51,4 +57,4 @@ if grep -qi 'panic\|fatal' "$tmp/stderr.log"; then
   exit 1
 fi
 
-echo "smoke OK: initialize exchange answered on stdout by gitlab-mcp"
+echo "smoke OK: gitlab-mcp answered MCP 2026-07-28 discovery on stdout"

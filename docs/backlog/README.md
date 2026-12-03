@@ -53,7 +53,7 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 **Owner:** Go maintainer. **Depends on:** GLM-01.
 
 - **Work.** Create the Go module and minimal `gitlab-mcp` stdio entry point. Pin a supported Go toolchain and required tool versions in `mise.toml`, and pin the official MCP Go SDK through `go.mod` and `go.sum`. Use `mise` as the shared command entry point for formatting, checks, tests and build. Wire the chosen host's CI to the same tasks and add dependency and advisory checks. Keep the initial fixture path free of live credentials. [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk) · [mise tasks](https://mise.jdx.dev/tasks/)
-- **Acceptance.** An outside contributor can run `mise install`, `mise run check`, `mise run test` and `mise run build` from a clean checkout. CI runs the same checks without private Engineering access or GitLab secrets, and a failing check fails CI. The built binary completes an MCP initialize exchange with stdout reserved for protocol traffic.
+- **Acceptance.** An outside contributor can run `mise install`, `mise run check`, `mise run test` and `mise run build` from a clean checkout. CI runs the same checks without private Engineering access or GitLab secrets, and a failing check fails CI. The built binary answers MCP discovery on stdout and advertises `2026-07-28` as its sole supported version.
 - **Evidence (2026-12-01, `feature/m0-foundation`).** Module `github.com/gitlab-mcp/gitlab-mcp`, Go `1.27.4` + MCP Go SDK `v1.8.0` pinned via `go.mod`/`go.sum`; tasks in `mise.toml` (`check`, `test`, `build`, `smoke`, `advisories`). Executed on macOS 15 arm64, mise 2026.11.16: `mise install && mise run check && mise run test && mise run build && mise run smoke && mise run advisories` — all green; initialize exchange proven over in-memory transports (Go test) and against the real binary over stdio (`scripts/mcp-smoke.sh`; stdout carries exactly one protocol frame, diagnostics on stderr). CI: GitHub Actions runs the same mise tasks; Dependabot covers gomod + actions. Advisories: 0 called vulnerabilities; 1 uncalled module-level finding GO-2026-5024 (`x/sys/windows`, transitive via the SDK) — no action. Failing-check-fails-CI holds by construction (tasks exit non-zero); not yet observed on a real hosted run.
 
 ### GLM-05 · Adopt shared Engineering guidelines and skills
@@ -145,8 +145,10 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 **Owner:** Agent workflow maintainer. **Depends on:** GLM-05, GLM-08 for drafting. GLM-10–12 for mutation examples.
 
 - **Work.** Ship default workflows for opening or updating an MR, reviewing an MR, and verifying a review comment. Let operators select their own MR templates and workflow instructions through the organization configuration. Provide an example that inserts an organization-specific review step or changes the evidence required in the MR draft. Teach agents to read the effective workflow and template, use the policy-resolved target and compare, include architecture and test evidence, write severity-ranked actionable comments, and show the requested approval. Reuse applicable Engineering review, PR-writing and wiki guidance through GLM-05. Link editable workflow sources from `AGENTS.md` and MCP prompts where the chosen client supports them.
-- **Acceptance.** A second agent uses both the default and an organization-customized workflow to produce a complete MR description, grounded review notes and a verification reply tied to the current commit. The changed template and instructions take effect while the host still presents the exact write for approval and the server enforces it.
+- **Acceptance.** A second agent uses both the default and an organization-customized workflow to produce a complete MR description, grounded review notes and a verification reply tied to the current commit. A review uses the MR description, versioned diff and prior open and resolved threads to avoid duplicate findings. The changed template and instructions take effect while the host still presents the exact write for approval and the server enforces it.
 - **Evidence (2026-12-01, `feature/m2-approved-writes`).** `internal/tools/prompts.go`: three default MCP prompts — `open_or_update_mr`, `review_mr`, `verify_review_comment` — teaching policy-target resolution, template reading via `get_mr_template`, diff grounding via `compare`/`get_mr_diff`, severity-ranked anchored findings ([P0..P3] with reachable condition + consequence, questions marked as questions), approval-preview discipline, and the reply-vs-resolve separation. Operator customization through configuration only: `workflow.reviewPrompt` is fetched from the project repository and prepended as authoritative instructions. Executed: a second agent (SDK client) discovers all three prompts; `open_or_update_mr` output names the policy target and the org review step end to end; missing arguments fail cleanly. Example org workflow (risk-matrix step, overridden evidence requirements) at `examples/workflow/review.md`; editable sources linked from `AGENTS.md`. Gap: exercising both default and customized workflows in a real host session is GLM-14 runtime evidence.
+
+- **Review workflow evidence (2026-12-02).** MCP client fixtures verify read-only tool annotations, the MR description, description and note truncation flags, and both discussion states. The review prompt instructs the reviewer to check earlier threads, qualify partial evidence, and report in chat unless asked to post. The local Docker image advertises the workflow during MCP initialization. In a fresh Codex CLI 0.163.0 session with the project-local review skill, a plain-language request with a live MR URL fetched the description, diff and discussions through MCP after native Keychain approval.
 
 ### GLM-14 · Exercise runbooks and qualify a release candidate
 
@@ -187,6 +189,18 @@ The workspace started empty. All tasks are open and role owners are proposed. St
   and staged the patch against the current GitLab target. The preview expired
   without operator approval, so live publication remains open.
   [Operator runbook](../runbooks/local-review.md#publish-an-approved-patch)
+- **Existing MR evidence (2026-12-02).** An isolated Linux MCP fixture pushed
+  the original local commit SHA to an existing MR source branch over HTTPS and
+  posted one separately approved reply. It rejected unapproved and replayed
+  writes, a protected branch, a stale source head and a reply containing a
+  quick action. The built image exposed the new tools in the publishing
+  profile with `comment` enabled. Live mutations remain unverified.
+  [Existing MR runbook](../runbooks/local-review.md#push-an-exact-commit-to-an-existing-merge-request)
+- **Codex approval evidence (2026-12-02).** A production Docker build sent
+  an exact staged reply to Codex CLI's app server via MCP elicitation. An
+  isolated client fixture checked accept and decline. The MCP SDK fixture
+  also checks cancellation, unsupported clients, edited payloads and
+  replay. [Codex approval runbook](../runbooks/local-review.md#approve-in-codex)
 
 ## Follow-on · Shared HTTPS review
 
@@ -227,6 +241,25 @@ The workspace started empty. All tasks are open and role owners are proposed. St
   names and the capability report listed read as the only allowed operation.
   Denying native Keychain access in a new connection stopped the server before
   the required MCP handshake.
+- **Session duration evidence (2026-12-02).** Both Docker profiles used an
+  eight-hour deadline with a TLS fixture and exited when the client
+  disconnected. The duration stays at 15 minutes unless configured.
+- **Workday evidence (2026-12-02).** A Docker Compose fixture initialized
+  two independent MCP connections with one synthetic credential, denied
+  another UID, rejected an approval from the closed connection, and
+  disconnected at the fixed deadline. A live Keychain activation is pending.
+  [Workday runbook](../runbooks/local-review.md#enable-one-workday)
+- **Inline discussion evidence (2026-12-02).** An MCP client and TLS fixture
+  exercised local publishing with client confirmation. The tool rejected a
+  quick action, a declined preview, and changed diff refs before posting.
+  It sent the approved body and exact text position once. Live GitLab
+  verification remains open.
+  [Inline discussion runbook](../runbooks/local-review.md#post-a-new-inline-discussion)
+- **Protocol evidence (2026-12-03).** The Go MCP fixtures reject the old
+  handshake and bind a native approval continuation to its original
+  arguments and connection. Codex desktop and the Docker workday completed
+  native accept and decline on MCP `2026-07-28`, and execution sent the
+  approved inline comment once to the HTTPS fixture.
 
 ## Sources and handoff
 

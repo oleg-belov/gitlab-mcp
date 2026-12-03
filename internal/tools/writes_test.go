@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/approval"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
 )
 
 const writesPolicy = `
@@ -184,10 +184,8 @@ func (w *writeFake) handler() *http.ServeMux {
 		w.notesCreated.Add(1)
 		body, _ := in["body"].(string)
 		w.notes["d1"] = append(w.notes["d1"], fakeNote{id: len(w.notes["d1"]) + 1, body: body})
-		_ = json.NewEncoder(rw).Encode(map[string]any{
-			"id":    "d1",
-			"notes": []any{map[string]any{"id": len(w.notes["d1"]), "body": body}},
-		})
+		rw.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(rw).Encode(map[string]any{"id": len(w.notes["d1"]), "body": body})
 	})
 
 	return mux

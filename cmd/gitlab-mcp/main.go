@@ -19,16 +19,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gitlab-mcp/gitlab-mcp/internal/approval"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/capabilities"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/config"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitlab"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/gitwork"
-	"github.com/gitlab-mcp/gitlab-mcp/internal/tools"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/oleg-belov/gitlab-mcp/internal/approval"
+	"github.com/oleg-belov/gitlab-mcp/internal/capabilities"
+	"github.com/oleg-belov/gitlab-mcp/internal/config"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitlab"
+	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
+	"github.com/oleg-belov/gitlab-mcp/internal/tools"
 )
 
-const serverName = "gitlab-mcp"
+const (
+	serverName      = "gitlab-mcp"
+	protocolVersion = "2026-07-28"
+)
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
@@ -49,6 +53,14 @@ func main() {
 			defer stop()
 			if err := runLocalSession(ctx, os.Args[1], os.Args[2:]); err != nil && !errors.Is(err, context.Canceled) {
 				slog.Error("gitlab-mcp local session exited with error", "err", err)
+				os.Exit(1)
+			}
+			return
+		case "connect-local":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if err := runLocalConnector(ctx, os.Args[2:]); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Error("gitlab-mcp connector exited with error", "err", err)
 				os.Exit(1)
 			}
 			return
@@ -308,7 +320,24 @@ func operatorOSIdentity() (string, error) {
 }
 
 func newServer(v string) *mcp.Server {
-	return mcp.NewServer(&mcp.Implementation{Name: serverName, Version: v}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: v}, &mcp.ServerOptions{
+		Instructions:              tools.ReviewInstructions,
+		SupportedProtocolVersions: []string{protocolVersion},
+	})
+	// The SDK's version list constrains discovery, but its initialize handler
+	// still accepts the older handshake. Require a current request envelope.
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if params := req.GetParams(); params != nil && params.GetMeta()[mcp.MetaKeyProtocolVersion] == protocolVersion {
+				return next(ctx, method, req)
+			}
+			return nil, &jsonrpc.Error{
+				Code:    mcp.CodeUnsupportedProtocolVersion,
+				Message: "gitlab-mcp requires MCP " + protocolVersion,
+			}
+		}
+	})
+	return server
 }
 
 func usage() {
@@ -321,6 +350,7 @@ func usage() {
   gitlab-mcp serve-http --help                    shared read-only HTTPS MCP backend
   gitlab-mcp serve-local-review --help            approved-credential pipe and read-only stdio session
   gitlab-mcp serve-local-publish --help           approved-credential pipe and staged local publishing
+  gitlab-mcp connect-local --socket <path>       connect Codex to an active workday
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
   gitlab-mcp approve --store <dir> --id <req> --operator <name> --policy-revision <rev>
                                                   operator-only write approval (outside the agent)
