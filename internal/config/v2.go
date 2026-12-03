@@ -801,16 +801,22 @@ type Summary struct {
 	Projects         []ProjectSum `json:"projects"`
 }
 
-// ProjectSum is the redacted per-project view.
+// ProjectSum is the redacted per-project view. Source fields carry the
+// provenance of each effective rule: builtin, defaults or project.
 type ProjectSum struct {
-	ID                string   `json:"id"`
-	Operations        []string `json:"operations"`
-	RequiredApprovals int      `json:"requiredApprovals"`
-	DefaultTarget     string   `json:"defaultTarget"`
-	AllowedTargets    []string `json:"allowedTargets"`
-	ReleaseTarget     string   `json:"releaseTarget,omitempty"`
-	MRTemplate        string   `json:"mrTemplate,omitempty"`
-	MRTemplateRef     string   `json:"mrTemplateRef,omitempty"`
+	ID                  string   `json:"id"`
+	Operations          []string `json:"operations"`
+	OperationsSource    Source   `json:"operationsSource"`
+	RequiredApprovals   int      `json:"requiredApprovals"`
+	ApprovalsSource     Source   `json:"approvalsSource"`
+	DefaultTarget       string   `json:"defaultTarget"`
+	DefaultTargetSource Source   `json:"defaultTargetSource"`
+	AllowedTargets      []string `json:"allowedTargets"`
+	AllowedTargetSource Source   `json:"allowedTargetSource"`
+	ReleaseTarget       string   `json:"releaseTarget,omitempty"`
+	ReleaseTargetSource Source   `json:"releaseTargetSource,omitempty"`
+	MRTemplate          string   `json:"mrTemplate,omitempty"`
+	MRTemplateRef       string   `json:"mrTemplateRef,omitempty"`
 }
 
 // Summarize renders the effective policy for operators. It reports whether
@@ -829,14 +835,19 @@ func (e *Effective) Summarize() Summary {
 	}
 	for _, p := range e.Projects {
 		s.Projects = append(s.Projects, ProjectSum{
-			ID:                p.ID,
-			Operations:        operationNames(p.Operations),
-			RequiredApprovals: p.RequiredApprovals,
-			DefaultTarget:     p.Targets.Default,
-			AllowedTargets:    sortedCopy(p.Targets.Allowed),
-			ReleaseTarget:     p.Targets.ReleaseTarget,
-			MRTemplate:        p.MRTemplate,
-			MRTemplateRef:     p.MRTemplateRef,
+			ID:                  p.ID,
+			Operations:          operationNames(p.Operations),
+			OperationsSource:    p.OperationsSource,
+			RequiredApprovals:   p.RequiredApprovals,
+			ApprovalsSource:     p.ApprovalsSource,
+			DefaultTarget:       p.Targets.Default,
+			DefaultTargetSource: p.Targets.DefaultSource,
+			AllowedTargets:      sortedCopy(p.Targets.Allowed),
+			AllowedTargetSource: p.Targets.AllowedSource,
+			ReleaseTarget:       p.Targets.ReleaseTarget,
+			ReleaseTargetSource: p.Targets.ReleaseTargetSource,
+			MRTemplate:          p.MRTemplate,
+			MRTemplateRef:       p.MRTemplateRef,
 		})
 	}
 	return s

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -812,5 +813,41 @@ func TestSummaryRender(t *testing.T) {
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(t.TempDir() + "/missing.yaml"); err == nil {
 		t.Fatal("missing file must fail")
+	}
+}
+
+// TestSummaryCarriesProvenance: the machine-readable summary reports where
+// each effective rule came from — builtin, defaults or project.
+func TestSummaryCarriesProvenance(t *testing.T) {
+	doc := `
+schemaVersion: 2
+profile: stdio
+connection: {gitlabUrl: https://g.internal, tokenEnv: GITLAB_MCP_TOKEN}
+policy:
+  defaults:
+    operations: [read, comment]
+    targets: {allowed: [main, release/1]}
+  projects:
+    platform/overridden: {operations: [read], targets: {default: release/1}}
+`
+	e := parseStr(t, doc)
+	s := e.Summarize()
+	p := s.Projects[0]
+	if p.OperationsSource != SourceProject || p.ApprovalsSource != SourceBuiltin ||
+		p.DefaultTargetSource != SourceProject || p.AllowedTargetSource != SourceDefaults {
+		t.Fatalf("provenance wrong: %+v", p)
+	}
+	buf, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"operationsSource":"project"`, `"approvalsSource":"builtin"`,
+		`"defaultTargetSource":"project"`, `"allowedTargetSource":"defaults"`,
+		`"credentialSource"`, `"revision"`, `"profile":"stdio"`,
+	} {
+		if !strings.Contains(string(buf), want) {
+			t.Fatalf("summary JSON missing %s: %s", want, buf)
+		}
 	}
 }

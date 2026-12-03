@@ -45,6 +45,12 @@ func main() {
 		case "validate":
 			runValidate(os.Args[2:])
 			return
+		case "init":
+			runInit(os.Args[2:])
+			return
+		case "doctor":
+			runDoctor(os.Args[2:])
+			return
 		case "approve":
 			runApprove(os.Args[2:])
 			return
@@ -254,10 +260,12 @@ func newToolDeps(eff *config.Effective, client *gitlab.Client) tools.Deps {
 }
 
 // runValidate implements the preflight command: full policy validation and a
-// redacted effective-policy summary without any GitLab access.
+// redacted effective-policy summary without any GitLab access. Diagnostics
+// go to stderr; the summary goes to stdout so it stays redirectable.
 func runValidate(args []string) {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "path to the organization policy file (required)")
+	format := fs.String("format", "text", "summary format: text or json")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -265,12 +273,12 @@ func runValidate(args []string) {
 		fs.Usage()
 		os.Exit(2)
 	}
-	eff, err := config.Load(*cfgPath)
+	out, err := validateConfigured(*cfgPath, *format)
 	if err != nil {
 		slog.Error("policy validation failed", "err", err)
 		os.Exit(1)
 	}
-	fmt.Print(eff.Summarize().Render())
+	fmt.Print(out)
 }
 
 // runApprove implements the operator-only approval channel (GLM-10, ADR-0001):
@@ -356,7 +364,12 @@ func usage() {
   gitlab-mcp serve-local-review --help            approved-credential pipe and read-only stdio session
   gitlab-mcp serve-local-publish --help           approved-credential pipe and staged local publishing
   gitlab-mcp connect-local --socket <path>       connect Codex to an active workday
+  gitlab-mcp init --profile <p> --gitlab-url <url>
+                                                  print a minimal valid starter policy to stdout
+                                                  [--project <group/project>] [--format yaml|json]
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
+                                                  [--format text|json]
+  gitlab-mcp doctor --config <org-policy.yaml>    offline policy intent, next steps, not-checked labels
   gitlab-mcp approve --store <dir> --id <req> --operator <name> --policy-revision <rev>
                                                   operator-only write approval (outside the agent)
   gitlab-mcp --version

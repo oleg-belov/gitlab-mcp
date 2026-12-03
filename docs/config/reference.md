@@ -98,16 +98,32 @@ outstanding approvals. Approvals never cross schema, profile or runtime
 boundaries, and a current revision is never equal to a hash of the retired
 v1 format.
 
-## Validation and preflight
+## Preflight commands
 
 ```sh
-gitlab-mcp validate --config examples/config/organization.yaml
+gitlab-mcp init --profile shared-review --gitlab-url https://gitlab.example.internal \
+  [--project platform/api] [--format yaml|json]     # starter policy on stdout
+gitlab-mcp validate --config examples/config/organization.yaml [--format text|json]
+gitlab-mcp doctor --config examples/config/organization.yaml
 ```
 
-Runs the full validation without GitLab access and prints the redacted
-effective policy summary: schema, revision, profile, credential source,
-origin, whether the token environment variable is set, and the per-project
-rules with targets, operations, approvals and templates.
+- **init** prints a minimal, valid starter policy to stdout. Without
+  `--project` the allowlist is empty, so there is no project access. No
+  files are written, no services start, no credentials are requested, and
+  the output carries no secret values (the stdio profile names the token
+  environment variable, never a token). Every generated file revalidates
+  through the same strict loader before it is printed.
+- **validate** runs the full offline validation and prints the redacted
+  effective-policy summary: schema, revision, profile, credential source,
+  origin, whether the token environment variable is set, and per-project
+  rules with provenance (`builtin`, `defaults` or `project`). `--format
+  json` emits the same summary as structured JSON; diagnostics go to stderr
+  and invalid configuration exits nonzero.
+- **doctor** is offline by default: it states the file's intent (profile,
+  credential source, revision, per-project rules) and labels runtime
+  status, GitLab access and the running revision as **not checked**. No
+  network request, TLS handshake or Keychain prompt happens during the run;
+  a token environment variable is reported only by name and set/unset.
 
 ## Migrating from the retired v1 layout
 
@@ -151,6 +167,7 @@ Never replay approval records across revisions.
 
 - Organization workflow prompt documents are loaded at prompt time from the
   project repository (GLM-13); there is no caching yet.
-- The proposed `init`, machine-readable `validate` and offline `doctor`
-  commands (CFG-04) and the v1→v2 migration preview command (CFG-05) are not
-  implemented; `validate` already runs the one parser.
+- Online doctor checks (scoped, read-only, explicit) remain future work
+  (CFG-07). The v1→v2 migration preview command is superseded: there is no
+  v1 parser to read a legacy file, and the rejection error carries the
+  rename list.
