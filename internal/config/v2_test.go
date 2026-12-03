@@ -369,6 +369,11 @@ func TestV2Rejects(t *testing.T) {
 			wantErr: "gitlab: unknown key",
 		},
 		{
+			name:    "shared-review refuses a service credential",
+			doc:     head + "connection: {gitlabUrl: https://g.internal, tokenEnv: SERVICE_TOKEN}\npolicy: {projects: {a/b: {}}}",
+			wantErr: "connection.tokenEnv: is not accepted with profile shared-review",
+		},
+		{
 			name:    "unknown nested key",
 			doc:     head + conn + "policy: {projects: {a/b: {adminBypass: true}}}",
 			wantErr: "policy.projects.a/b.adminBypass: unknown key",

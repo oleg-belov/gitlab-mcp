@@ -35,14 +35,15 @@ route through the gateway as stateless Streamable HTTP.
    audience. Remove inbound `X-GitLab-MCP-User-Token` from client requests and
    redact that header from gateway logs and tracing.
 2. Choose the GitLab identity. The policy file must set `profile: shared-review`
-   and the backend refuses write operations in the policy. For per-user
-   delegation, omit `connection.tokenEnv`
-   or leave its environment variable unset. Have the gateway obtain a separate
+   and the backend refuses write operations in the policy. Schema 2 is strictly
+   per-user: the parser rejects `connection.tokenEnv` under this profile, and
+   the backend requires the gateway-supplied per-user credential on every
+   request. Have the gateway obtain a separate
    GitLab access token for the authenticated user from its OAuth or credential
    service and set `X-GitLab-MCP-User-Token` on the gateway-to-backend request.
-   When a server token is present in the configured environment variable, the
-   backend uses that token and the gateway must authorize who may use the
-   resulting shared GitLab access.
+   (A retired schema 1 policy keeps its historical service-credential
+   precedence on `serve-http` and warns at startup; migrate to
+   `profile: shared-review` to remove the shared GitLab access.)
 3. Present the gateway client certificate to the backend. The MCP client uses
    the gateway's public MCP URL and authentication flow. Keep credentials in
    the gateway or runtime secret provider.
@@ -57,9 +58,9 @@ and GitLab project permissions are applied for each request.
 - Connect through the gateway as two users with different GitLab permissions.
   List tools, then read branches for an allowlisted project. The listing
   contains review tools only. Each read reflects the selected GitLab identity.
-- In per-user mode, an authenticated gateway request missing the GitLab
-  credential returns HTTP 403. Check the user credential provider and gateway
-  header replacement. GitLab project denials are returned as tool errors.
+- A gateway request missing the GitLab credential header returns HTTP 403.
+  Check the user credential provider and gateway header replacement. GitLab
+  project denials are returned as tool errors.
 - On a TLS handshake failure, verify the gateway's client certificate chain,
   the backend's certificate name, and the trust bundle on each side.
 - To roll back, stop `serve-http`, remove the gateway route, and use the

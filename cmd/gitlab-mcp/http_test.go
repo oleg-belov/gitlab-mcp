@@ -51,7 +51,7 @@ policy:
 	gitlabServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch credential {
-		case "alice-gitlab", "bob-gitlab", "no-project-gitlab", "service-gitlab":
+		case "alice-gitlab", "bob-gitlab", "no-project-gitlab":
 		case "rejected-gitlab":
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"message":"invalid token rejected-gitlab"}`))
@@ -87,78 +87,64 @@ policy:
 		t.Fatal(err)
 	}
 
-	for _, tt := range []struct {
-		name        string
-		serverToken string
-		firstBranch string
-		otherBranch string
-	}{
-		{"per request", "", "alice", "bob"},
-		{"configured service credential", "service-gitlab", "service", "service"},
+	server, gateway := startGatewayTestServer(t, newHTTPHandler(policy, gitlabClient, ""))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "gateway-fixture", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: gateway},
+		DisableStandaloneSSE: true, MaxRetries: -1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	listing, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(listing.Tools, func(tool *mcp.Tool) bool { return tool.Name == "list_branches" }) ||
+		slices.ContainsFunc(listing.Tools, func(tool *mcp.Tool) bool {
+			return strings.HasPrefix(tool.Name, "stage_") || tool.Name == "execute_write"
+		}) {
+		t.Fatal("shared endpoint must advertise review reads only")
+	}
+	params := &mcp.CallToolParams{Name: "list_branches", Arguments: map[string]string{"project": "org/repo"}}
+	for _, choice := range []struct{ credential, want string }{
+		{"alice-gitlab", "alice"}, {"bob-gitlab", "bob"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			server, gateway := startGatewayTestServer(t, newHTTPHandler(policy, gitlabClient, tt.serverToken))
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			client := mcp.NewClient(&mcp.Implementation{Name: "gateway-fixture", Version: "1"}, nil)
-			session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-				Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: gateway},
-				DisableStandaloneSSE: true, MaxRetries: -1,
-			}, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = session.Close() })
-			listing, err := session.ListTools(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.ContainsFunc(listing.Tools, func(tool *mcp.Tool) bool { return tool.Name == "list_branches" }) ||
-				slices.ContainsFunc(listing.Tools, func(tool *mcp.Tool) bool {
-					return strings.HasPrefix(tool.Name, "stage_") || tool.Name == "execute_write"
-				}) {
-				t.Fatal("shared endpoint must advertise review reads only")
-			}
-			params := &mcp.CallToolParams{Name: "list_branches", Arguments: map[string]string{"project": "org/repo"}}
-			for _, choice := range []struct{ credential, want string }{
-				{"alice-gitlab", tt.firstBranch}, {"bob-gitlab", tt.otherBranch},
-			} {
-				gateway.token.Store(choice.credential)
-				result, err := session.CallTool(ctx, params)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out := jsonString(result.StructuredContent)
-				if result.IsError || !strings.Contains(out, `"names":["`+choice.want+`"]`) {
-					t.Fatalf("wanted %q branch through the selected credential, got %+v", choice.want, result)
-				}
-			}
-			if tt.serverToken == "" {
-				gateway.token.Store("no-project-gitlab")
-				result, err := session.CallTool(ctx, params)
-				if err != nil || !result.IsError {
-					t.Fatalf("GitLab project denial must apply to this request: result=%+v err=%v", result, err)
-				}
-				gateway.token.Store("rejected-gitlab")
-				result, err = session.CallTool(ctx, params)
-				if err != nil || !result.IsError || strings.Contains(jsonString(result), "rejected-gitlab") {
-					t.Fatalf("upstream rejection should redact the request credential: result=%+v err=%v", result, err)
-				}
-				gateway.token.Store("")
-				req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp", nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				resp, err := (&http.Client{Transport: gateway}).Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				resp.Body.Close()
-				if resp.StatusCode != http.StatusForbidden {
-					t.Fatalf("MCP bearer alone should fail with HTTP 403: %s", resp.Status)
-				}
-			}
-		})
+		gateway.token.Store(choice.credential)
+		result, err := session.CallTool(ctx, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := jsonString(result.StructuredContent)
+		if result.IsError || !strings.Contains(out, `"names":["`+choice.want+`"]`) {
+			t.Fatalf("wanted %q branch through the selected credential, got %+v", choice.want, result)
+		}
+	}
+	gateway.token.Store("no-project-gitlab")
+	result, err := session.CallTool(ctx, params)
+	if err != nil || !result.IsError {
+		t.Fatalf("GitLab project denial must apply to this request: result=%+v err=%v", result, err)
+	}
+	gateway.token.Store("rejected-gitlab")
+	result, err = session.CallTool(ctx, params)
+	if err != nil || !result.IsError || strings.Contains(jsonString(result), "rejected-gitlab") {
+		t.Fatalf("upstream rejection should redact the request credential: result=%+v err=%v", result, err)
+	}
+	gateway.token.Store("")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: gateway}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("MCP bearer alone should fail with HTTP 403: %s", resp.Status)
 	}
 }
 

@@ -338,6 +338,13 @@ func parse(raw []byte) (*Effective, error) {
 	if err := validateConnection(&conn); err != nil {
 		return nil, err
 	}
+	if e.Profile == ProfileSharedReview && conn.TokenEnv != "" {
+		// The shared backend serves every request with the gateway-supplied
+		// per-user credential; a configured service credential here would
+		// silently replace the caller's identity (or lie in doctor's report).
+		return nil, pathErrorf("connection.tokenEnv",
+			"is not accepted with profile shared-review; the gateway supplies a per-user GitLab credential (remove tokenEnv or use profile stdio)")
+	}
 	e.Connection = conn
 
 	// policy: optional; omitted or empty projects permit no project access.

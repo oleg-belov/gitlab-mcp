@@ -2,10 +2,31 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/oleg-belov/gitlab-mcp/main/docs/config/config.schema.json",
   "title": "gitlab-mcp organization policy",
-  "description": "One schema-versioned organization policy file (version 2) for gitlab-mcp. YAML and JSON are interchangeable representations of this contract. This schema is advisory for editors and docs; the parser in internal/config is the authority and is stricter than JSON Schema can express: it additionally rejects multiple documents, duplicate keys, explicit nulls, empty strings, scalar type drift (a quoted \"2\" stays a string), YAML aliases, merge keys and custom tags, and enforces cross-field rules (the resolved default target must be listed in allowed; releaseTarget must be a member of allowed; a project cannot add an operation absent from the organization defaults; a project may not lower the organization approval floor). Each launch entry point additionally refuses a policy whose profile it cannot honor: the shared HTTPS backend requires profile shared-review and no write operations, the local Keychain paths require local-review with tokenEnv unset, and the stdio server requires stdio.",
+  "description": "One schema-versioned organization policy file (version 2) for gitlab-mcp. YAML and JSON are interchangeable representations of this contract. This schema is advisory for editors and docs; the parser in internal/config is the authority and is stricter than JSON Schema can express: it additionally rejects multiple documents, duplicate keys, explicit nulls, empty strings, scalar type drift (a quoted \"2\" stays a string), YAML aliases, merge keys and custom tags, and enforces cross-field rules (the resolved default target must be listed in allowed; releaseTarget must be a member of allowed; a project cannot add an operation absent from the organization defaults; a project may not lower the organization approval floor; shared-review rejects connection.tokenEnv because the gateway supplies a per-user credential). Each launch entry point additionally refuses a policy whose profile it cannot honor: the shared HTTPS backend requires profile shared-review and no write operations, the local Keychain paths require local-review with tokenEnv unset, and the stdio server requires stdio.",
   "type": "object",
   "required": ["schemaVersion", "profile", "connection"],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "profile": {
+            "const": "shared-review"
+          }
+        },
+        "required": ["profile"]
+      },
+      "then": {
+        "properties": {
+          "connection": {
+            "not": {
+              "required": ["tokenEnv"]
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "schemaVersion": {
       "const": 2,
@@ -42,7 +63,7 @@
         "tokenEnv": {
           "type": "string",
           "pattern": "^[A-Z][A-Z0-9_]*$",
-          "description": "Environment variable name carrying the GitLab token. The value never appears in the file and is never logged. Required in practice for the stdio profile; must stay unset for local-review."
+          "description": "Environment variable name carrying the GitLab token. The value never appears in the file and is never logged. Required in practice for the stdio profile; must stay unset for local-review; rejected for shared-review, whose backend serves every request with the gateway-supplied per-user credential."
         }
       }
     },
