@@ -262,12 +262,17 @@ marks consumption before the GitLab outcome is known.
 
 ### Rebase and publish an already-pushed branch
 
-This component flow requires an injected workspace. In the current executable,
-the rebase staging handler returns a workspace error when a request reaches
-that check. With a workspace, staging fetches both refs and computes the
-preview before approval. A conflict aborts staging. Execution fetches again
-to compare both input heads, reruns rebase and pushes to the source branch
-with a lease. A competing source update can reject that push.
+The Keychain publishing profile, including the workday connector, stages a
+rebase by MR IID. It reads the open MR and validates its source and target,
+then fetches those two branches into the session's bare repository. Staging
+prepares an exact candidate from the pushed source commits. Execution
+rechecks both heads and publishes the approved commit with a source-branch
+lease. Conflicts stop staging and a competing push fails the lease.
+[Local operator procedure](../runbooks/local-review.md#rebase-an-existing-merge-request)
+
+The managed stdio flow shown below requires a configured workspace. It also
+fetches both refs for staging. At execution it fetches again to compare the
+heads, then reruns the rebase and pushes with a source-branch lease.
 
 ```mermaid
 ---
@@ -394,7 +399,7 @@ is rejected with its migration path
 | --- | --- | --- |
 | Local stdio review | One Go process per launch, standalone or in Docker. Reads policy and a startup token, and writes protocol traffic to stdout. The normal review path uses no ledger or repository mount. | SDK and packaging smoke evidence exists. Live read qualification is tracked in [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
 | Keychain-approved local review | The Mac launch confirms access to a Keychain item and sends the credential to one Docker stdio process through a private pipe. The approved connection defaults to 15 minutes. The operator can configure up to eight hours. The process keeps the credential in memory and exits on disconnect or expiry. | Live client and GitLab qualification is tracked in [GLM-19](../backlog/README.md#glm-19--approve-one-local-read-only-session). |
-| Keychain-approved local publishing | A separate Docker stdio process prepares commits in a temporary bare workspace. Each first push, existing branch update, new discussion, and reply requires its own approval in the mounted ledger. | [GLM-17](../backlog/README.md#glm-17--import-an-operator-selected-local-commit-for-first-push) records fixture and live evidence. |
+| Keychain-approved local publishing | A separate Docker stdio process prepares commits in a temporary bare workspace. Each first push, existing branch update, MR rebase, new discussion, and reply requires its own approval in the mounted ledger. | [GLM-17](../backlog/README.md#glm-17--import-an-operator-selected-local-commit-for-first-push) and [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase) record evidence by operation. |
 | Keychain-approved workday | The operator starts one publishing process. Network-disabled connectors share its private Docker socket while keeping a different approval binding for each chat. The workday expires at a fixed deadline. | [GLM-19](../backlog/README.md#glm-19--approve-one-local-read-only-session) records fixture evidence and live qualification. |
 | Shared HTTPS review | A private Go listener serving `/mcp`, plus an external gateway. The backend loads policy, certificates and an optional server token at startup. It uses stateless MCP. | Local mTLS fixtures and CLI initialization are recorded. Live gateway and GitLab acceptance remains open in [GLM-18](../backlog/README.md#glm-18--serve-shared-https-review-with-user-credentials). |
 | Contributor profile | Docker launch with restricted egress for the server and its Git children, an operator-owned ledger directory, and managed writable Git storage. The image carries native git; the process attaches the workspace only when launched with the double opt-in (`--approval-store` + `--enable-writes` plus `--workspace-dir`). | Local network isolation, component tests and MCP-level registration tests cover parts of the design. End-to-end rebase through the containerized entry point against real GitLab remains unexercised. Qualification remains under [GLM-09](../backlog/README.md#glm-09--verify-gitlab-only-runtime-egress), [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) and [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase). |
@@ -511,7 +516,7 @@ credential across local connections with a fixed deadline.
 | Operator and server share the ledger across processes | Resolved at the store level: every ledger operation takes an exclusive flock on the store's lock file, reloads the ledger from disk and saves before deciding, so an approval recorded by the operator CLI process is visible to the running server. Proven by a separate-process approval test and concurrent two-handle staging. End-to-end confirmation evidence with a real client and host stays in [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) and [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). |
 | Approval counts above 1 are unenforceable | Closed by failing closed: policy validation rejects `requiredApprovals` above 1 (floor or per project) because the ledger records a single operator confirmation and cannot authenticate distinct approvers. Enforcing real multi-approver counts lands with the authenticated channel in [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes) and [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate). [Policy resolution](../../internal/config/config.go) |
 | Write registration rests on an operator attestation | Writes register only under the double opt-in: `--approval-store` plus `--enable-writes`, whose help and startup log state that the operator attests the qualified launch profile (GLM-09). The binary cannot verify the host's network controls itself, so the attestation is deliberate but not machine-checked; qualification must establish the operator-controlled launch boundary in [GLM-09](../backlog/README.md#glm-09--verify-gitlab-only-runtime-egress) and [GLM-10](../backlog/README.md#glm-10--enforce-human-approval-for-remote-writes). |
-| Rebase is available at component level | The CLI has no workspace wiring, and the image has no native Git worker runtime. Execution also reruns rebase before push without comparing the resulting commit with the previewed commit. Launch integration and exact publication evidence belong to [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase). |
+| Managed stdio rebase recomputes its candidate | The managed stdio executor reruns rebase without comparing the resulting commit with the previewed commit. The Keychain publishing executor publishes the retained candidate. Real GitLab qualification for both flows belongs to [GLM-12](../backlog/README.md#glm-12--implement-bounded-branch-fetch-push-and-rebase). |
 | A consumed approval can precede an unknown GitLab outcome | A network error can obscure whether the MR, discussion or source ref changed. Recovery needs GitLab-side reconciliation before a new attempt. [GLM-14](../backlog/README.md#glm-14--exercise-runbooks-and-qualify-a-release-candidate) owns the exercised recovery procedure. |
 | Delegated access depends on the external gateway | Caller authentication, correct credential replacement and private routing need evidence from the deployment. The backend fixture verifies its side of that boundary. [GLM-18](../backlog/README.md#glm-18--serve-shared-https-review-with-user-credentials) owns shared acceptance. |
 

@@ -141,6 +141,14 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 - **Acceptance.** On the qualified Docker profile, the server fetches and rebases an already-pushed feature branch onto its integration branch and an already-pushed release fix onto its versioned target, with no host repository mount. Each uses the same target as its MR. A missing remote source explains how to push it first. A stale target detected before publication requires a new preview, a competing source update fails the lease, and a conflicting rebase or protected-branch denial leaves GitLab unchanged. The Git child process passes the egress checks. If using GitLab's asynchronous rebase, verify the completed outcome separately from request acceptance.
 - **Evidence (2026-12-01, `feature/m2-approved-writes`).** `internal/gitwork`: fixed remote, refs validated via `git check-ref-format`, hooks disabled on every invocation (untrusted content never executes), credentials only via a workspace credential-helper script reading the token env var (never in args/URLs/logs). `rebase_publish` staged through the approval flow: the preview binds exact source/target/rebased heads; execute re-fetches and re-verifies both heads before consuming, re-rebases, and publishes with `--force-with-lease` against the approved source head (target-branch publication leases the target head). Executed checks with real local git: exact head binding; missing remote source explains the push-first handoff; clean rebase publishes target+source commits; **conflict aborts the rebase and stages nothing**; **a competing source push after approval fails the publish (state digest / lease)** with the remote tip unchanged; a protected-branch denial surfaces as `GitLab denied the push` with the remote unchanged. Gaps: host-repository-free Docker qualification (GLM-09 stage A) and native-git egress re-check remain runtime evidence; the GitLab MR rebase API was not used (git-native preserves approval + concurrency guarantees).
 
+- **Local workday evidence (2026-12-03).** A Docker fixture used Git 2.49.1,
+  authenticated HTTPS, and MCP to rebase an open MR onto its `master` target
+  in the session's bare repository. A conflict stopped staging. An unapproved
+  request and a moved target left the source unchanged. An update during the
+  push won the source lease, and a fresh approval published the exact previewed
+  commit with the target in its history. Live GitLab, the release target path,
+  and deployment egress qualification remain open.
+
 ### GLM-13 · Package the MR workflow skills and prompts
 
 **Owner:** Agent workflow maintainer. **Depends on:** GLM-05, GLM-08 for drafting. GLM-10–12 for mutation examples.

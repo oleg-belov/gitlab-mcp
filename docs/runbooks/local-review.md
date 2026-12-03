@@ -196,6 +196,29 @@ GitLab authorizes each write. The profile trusts the Mac login session and
 local Docker daemon. See the [publishing decision](../arc42/adr/0005-local-publish-approval.md)
 and [egress qualification](egress.md).
 
+### Rebase an existing merge request
+
+Use `stage_local_rebase` with the project path and MR IID. The MR must be
+open in the configured project, with an unprotected source under the feature
+prefix and a policy-permitted target. The source-only commits must be linear.
+The publishing container fetches both branches directly from GitLab and
+prepares the rebase in its bare repository. The token needs **Branch Read**,
+**Merge Request Read**, **Code Download**, and **Code Push**. GitLab must allow
+the token identity to force-push the source branch.
+[REST permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/)
+· [Git permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_other/)
+
+Review the source, target and rebased commit IDs in the preview. Approve it
+and call `execute_local_rebase` from the same connection with the unchanged
+payload. The server checks both input heads again, pushes the approved commit
+with a source-branch lease, and confirms the resulting source head in GitLab.
+This rebase uses the pushed source branch, so commits that exist only in a
+host checkout do not enter the preview.
+
+A conflict stops staging. A changed head requires a fresh preview. If GitLab
+does not confirm the push, compare `get_branch` with the approved rebased SHA
+before staging again.
+
 ### Push an exact commit to an existing merge request
 
 Use `get_merge_request` to identify the current source head. The selected

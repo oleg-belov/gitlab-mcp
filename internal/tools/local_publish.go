@@ -95,6 +95,7 @@ func RegisterLocalPublish(server *mcp.Server, deps Deps, publisher *gitwork.Loca
 		})
 
 	registerLocalUpdate(server, deps, publisher, prefix)
+	registerLocalRebase(server, deps, publisher, prefix)
 	for _, rules := range deps.Effective.Projects {
 		if rules.Allows(config.OpComment) {
 			registerStage(server, deps, "stage_add_discussion",
@@ -155,11 +156,11 @@ func RegisterLocalPublish(server *mcp.Server, deps Deps, publisher *gitwork.Loca
 
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "local_publish_workflow",
-		Description: "Publish a new ticket branch or push an exact local commit to an existing MR, with operator approval.",
+		Description: "Publish a new ticket branch, update an existing MR, or rebase its source branch, with operator approval.",
 	}, func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 		return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{
 			Role:    "user",
-			Content: &mcp.TextContent{Text: "For a new branch and MR, use stage_local_patch with the selected diff and the exact MR details. For an existing MR, use get_merge_request to confirm its source branch and head. Use stage_local_update with the full SHA, base64 of the selected commit's exact git cat-file commit output, and the git diff --binary --full-index from its parent. The selected commit must directly follow the current source head. " + approvalStep + " Execute the unchanged preview with execute_local_patch or execute_local_update, respectively, and verify the returned head. If GitLab leaves the outcome uncertain, inspect the branch and MR before retrying. When stage_reply is available and the operator asks to reply, read the target discussion at the verified head, then stage and approve the reply separately before calling execute_write."},
+			Content: &mcp.TextContent{Text: "For a new branch and MR, use stage_local_patch with the selected diff and the exact MR details. For an existing MR, use get_merge_request to confirm its source branch and head. Use stage_local_update with the full SHA, base64 of the selected commit's exact git cat-file commit output, and the git diff --binary --full-index from its parent. The selected commit must directly follow the current source head. To rebase the pushed source branch onto the MR target, use stage_local_rebase with the project and MR IID. " + approvalStep + " Execute the unchanged preview with execute_local_patch, execute_local_update, or execute_local_rebase and verify the returned head. If GitLab leaves the outcome uncertain, inspect the branch and MR before retrying. When stage_reply is available and the operator asks to reply, read the target discussion at the verified head, then stage and approve the reply separately before calling execute_write."},
 		}}}, nil
 	})
 }
@@ -168,10 +169,11 @@ func registerLocalUpdate(server *mcp.Server, deps Deps, publisher *gitwork.Local
 	registerStage(server, deps, "stage_local_update",
 		"Prepare an exact local commit as a fast-forward of the source branch of an existing MR. Returns the old and new commit SHAs for operator approval.",
 		func(ctx context.Context, deps Deps, session string, in localUpdateInput) (*approval.Preview, error) {
-			branch, base, err := localUpdateBase(ctx, deps, prefix, in.Project, in.MRIID)
+			mr, err := localOpenMR(ctx, deps, prefix, in.Project, in.MRIID)
 			if err != nil {
 				return nil, err
 			}
+			branch, base := mr.SourceBranch, mrHead(mr)
 			if len(in.CommitObject) > base64.StdEncoding.EncodedLen(64<<10) {
 				return nil, errors.New("commit object must be at most 64 KiB")
 			}
@@ -198,10 +200,11 @@ func registerLocalUpdate(server *mcp.Server, deps Deps, publisher *gitwork.Local
 			if err := decodePayload(in.Payload, &payload); err != nil {
 				return nil, err
 			}
-			branch, base, err := localUpdateBase(ctx, deps, prefix, in.Project, payload.MRIID)
+			mr, err := localOpenMR(ctx, deps, prefix, in.Project, payload.MRIID)
 			if err != nil {
 				return nil, err
 			}
+			branch, base := mr.SourceBranch, mrHead(mr)
 			if branch != payload.Branch || base != payload.Base {
 				return nil, approval.ErrStateStale
 			}
@@ -219,32 +222,32 @@ func registerLocalUpdate(server *mcp.Server, deps Deps, publisher *gitwork.Local
 		})
 }
 
-func localUpdateBase(ctx context.Context, deps Deps, prefix, project string, iid int) (string, string, error) {
+func localOpenMR(ctx context.Context, deps Deps, prefix, project string, iid int) (*gitlab.MergeRequest, error) {
 	rules := deps.Effective.ProjectRules(project)
 	if iid <= 0 || rules == nil || !rules.Allows(config.OpWriteBranch) {
-		return "", "", errors.New("expected an open MR in a project with branch updates enabled")
+		return nil, errors.New("expected an open MR in a project with branch updates enabled")
 	}
 	if err := deps.Gate.Authorize(ctx, project, config.OpRead); err != nil {
-		return "", "", err
+		return nil, err
 	}
 	mr, err := deps.GitLab.MergeRequest(ctx, project, iid)
 	if err != nil {
-		return "", "", userErr("merge request", project, err)
+		return nil, userErr("merge request", project, err)
 	}
 	branch := mr.SourceBranch
 	if mr.IID != iid || mr.State != "opened" || mr.SourceProjectID <= 0 || mr.SourceProjectID != mr.TargetProjectID ||
 		branch == mr.TargetBranch || !isLocalFeatureBranch(rules, prefix, branch) {
-		return "", "", errors.New("expected an open same-project MR with a permitted feature source branch")
+		return nil, errors.New("expected an open same-project MR with a permitted feature source branch")
 	}
 	source, err := deps.GitLab.Branch(ctx, project, branch)
 	if err != nil {
-		return "", "", userErr("source branch", project, err)
+		return nil, userErr("source branch", project, err)
 	}
 	head := branchHead(source)
 	if source.Name != branch || source.Protected || head == "" || head != mrHead(mr) {
-		return "", "", errors.New("source branch is protected or GitLab has not confirmed its current MR head")
+		return nil, errors.New("source branch is protected or GitLab has not confirmed its current MR head")
 	}
-	return branch, head, nil
+	return mr, nil
 }
 
 func authorizeLocalPublish(ctx context.Context, deps Deps, prefix, project, branch, target string) (string, error) {
