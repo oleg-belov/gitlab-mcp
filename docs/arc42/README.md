@@ -415,10 +415,11 @@ source head and the exact local commit. The push lease requires that head
 to remain current. A policy that enables `comment` also exposes replies to
 existing discussions, with a separate approval bound to the MR head, thread
 and reply. Local publishing can request confirmation through a trusted
-MCP client that supports form elicitation. The server records the client's
-acceptance against the existing preview, and checks the session, immutable
-payload and current GitLab state before execution. GitLab authorizes each
-write at execution.
+MCP client that supports form elicitation. The confirmation form requires
+an explicit **Approve** selection. The server records that client decision
+against the existing preview and checks the session, immutable payload and
+current GitLab state before execution. GitLab authorizes each write at
+execution.
 [Local publishing decision](adr/0005-local-publish-approval.md)
 
 Discovery is separate from

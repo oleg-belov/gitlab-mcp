@@ -261,6 +261,12 @@ The workspace started empty. All tasks are open and role owners are proposed. St
   arguments and connection. Codex desktop and the Docker workday completed
   native accept and decline on MCP `2026-07-28`, and execution sent the
   approved inline comment once to the HTTPS fixture.
+- **Explicit approval evidence (2026-12-03).** The bundled Codex app server
+  (0.173.0-alpha.4.1) received the exact staged reply and required decision
+  from the Docker publishing profile against an HTTPS fixture. An explicit
+  approval returned the executable preview. An empty acceptance, a decline,
+  and a Full Access session with approval policy `never` each denied staging.
+
 ## Follow-on · Config-first policy
 
 The proposed PRD ticket IDs below come from the config, policy and setup PRD

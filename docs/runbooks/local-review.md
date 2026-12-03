@@ -106,12 +106,17 @@ approval_policy = { granular = { sandbox_approval = false, rules = false, mcp_el
 approvals_reviewer = "user"
 ```
 
-Open a fresh connection and approve Keychain access. Each staging call
-displays the exact project, operation, current state and payload before the
-client asks you to accept or decline. After acceptance, the staging call
-returns the approved preview. Execute it from the same connection before
-its deadline. Stage a fresh preview if you decline, the connection closes,
-the preview expires, or the branch or thread changes.
+Open a fresh chat with MCP elicitation enabled in its effective permissions
+and connect to the publishing server. Each staging call asks for a decision
+and displays the exact project, operation, current state and payload.
+Select **Approve** and submit the form to receive an executable preview.
+An empty response or **Decline** leaves the write unapproved. If the chat
+runs with `approval_policy = "never"`, Codex can suppress the form. Open
+a chat with the policy above before retrying the staging call.
+
+Execute the approved preview from the same connection before its deadline.
+Stage a fresh preview if you decline, the connection closes, the preview
+expires, or the branch or thread changes.
 [Codex app-server approval requests](https://learn.chatgpt.com/docs/app-server#api-overview)
 
 ### Enable one workday

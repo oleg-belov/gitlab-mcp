@@ -15,6 +15,11 @@ import (
 
 const writeApprovalInput = "approve_write"
 
+const (
+	writeApprovalDecision = "decision"
+	writeApprovalAccept   = "Approve"
+)
+
 // Each stage tool owns its own pending previews. Only the client connection
 // that requested a preview can resume it, with the same arguments.
 type clientApprovalRequests struct {
@@ -86,7 +91,15 @@ func (r *clientApprovalRequests) request(session *mcp.ServerSession, argumentsSH
 				Mode:    "form",
 				Message: message,
 				RequestedSchema: map[string]any{
-					"type": "object", "properties": map[string]any{},
+					"type":     "object",
+					"required": []string{writeApprovalDecision},
+					"properties": map[string]any{
+						writeApprovalDecision: map[string]any{
+							"type":  "string",
+							"title": "GitLab write decision",
+							"enum":  []string{writeApprovalAccept, "Decline"},
+						},
+					},
 				},
 			},
 		},
@@ -99,7 +112,8 @@ func (r *clientApprovalRequests) confirm(ctx context.Context, ledger *approval.S
 		return nil, err
 	}
 	result, _ := req.Params.InputResponses[writeApprovalInput].(*mcp.ElicitResult)
-	if len(req.Params.InputResponses) != 1 || result == nil || result.Action != "accept" {
+	if len(req.Params.InputResponses) != 1 || result == nil || result.Action != "accept" ||
+		result.Content[writeApprovalDecision] != writeApprovalAccept {
 		return nil, errors.New("GitLab write was not approved")
 	}
 	if err := ctx.Err(); err != nil {
