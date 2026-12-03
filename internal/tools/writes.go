@@ -321,7 +321,7 @@ func authorizeWrite(ctx context.Context, deps Deps, project string, op approval.
 		return deps.Gate.Authorize(ctx, project, policyOp(op))
 	}
 	rules := deps.Effective.ProjectRules(project)
-	if (op != approval.OpAddDiscussion && op != approval.OpReply) || rules == nil || !rules.Operations[config.OpComment] {
+	if (op != approval.OpAddDiscussion && op != approval.OpReply) || rules == nil || !rules.Allows(config.OpComment) {
 		return fmt.Errorf("operation %q is unavailable in the local discussion workflow", op)
 	}
 	// GitLab enforces the credential's write permission on the discussion and note endpoints.

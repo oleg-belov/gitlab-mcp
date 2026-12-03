@@ -1,9 +1,17 @@
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
-defaults:
-  integrationBranch: main
-  permittedOperations: [read, write_branch, create_mr]
-  requiredApprovals: 1
-projects:
-  - id: platform/sandbox
+# yaml-language-server: $schema=../../docs/config/config.schema.json
+# Local Keychain publishing policy (schema 2). The launcher supplies the
+# credential, so connection.tokenEnv stays unset. Publishing requires read,
+# write_branch and create_mr with one approval; comment is optional.
+schemaVersion: 2
+
+profile: local-review
+
+connection:
+  gitlabUrl: https://gitlab.example.internal
+
+policy:
+  defaults:
+    operations: [read, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/sandbox: {}

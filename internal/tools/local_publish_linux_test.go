@@ -23,6 +23,27 @@ import (
 	"github.com/oleg-belov/gitlab-mcp/internal/gitwork"
 )
 
+// localPublishPolicy is a dedicated schema-2 fixture for this Linux-only
+// publish flow. The default target is pinned to master, the fixture remote's
+// only branch; the parse assertion below fails the test instead of letting a
+// schema drift silently retarget publishes to the builtin default.
+const localPublishPolicy = `
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/sandbox:
+      targets:
+        default: master
+        allowed: [master, release/18.5]
+        releaseTarget: release/18.5
+`
+
 func TestLocalPublishThroughMCP(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("native Git required")
@@ -59,6 +80,7 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 
 	var created, replies atomic.Int64
 	var branchProtected atomic.Bool
+	var moveSourceDuringPush atomic.Bool
 	path := filepath.Join(git(root, "--exec-path"), "git-http-backend")
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Skip("git-http-backend required (Alpine git-daemon package)")
@@ -75,6 +97,14 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 				w.Header().Set("WWW-Authenticate", `Basic realm="Fixture"`)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
+			}
+			if r.URL.Query().Get("service") == "git-receive-pack" && moveSourceDuringPush.Swap(false) {
+				cmd := exec.Command("git", "update-ref", "refs/heads/"+branch, "refs/heads/master")
+				cmd.Dir = remote
+				if err := cmd.Run(); err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 			}
 			backend.ServeHTTP(w, r)
 			return
@@ -157,13 +187,12 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := strings.NewReplacer(
-		"  tokenEnv: GITLAB_MCP_TOKEN\n", "",
-		"permitted: [main, release/18.5]", "default: master\n      permitted: [master, release/18.5]",
-	).Replace(writesPolicy)
-	eff, err := config.Parse([]byte(policy))
+	eff, err := config.Parse([]byte(localPublishPolicy))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if rules := eff.ProjectRules(project); rules == nil || rules.Targets.Default != "master" {
+		t.Fatalf("fixture policy must resolve the default target to master for %s, got %+v", project, rules)
 	}
 	ledger, err := approval.Open(t.TempDir())
 	if err != nil {
@@ -328,5 +357,66 @@ func TestLocalPublishThroughMCP(t *testing.T) {
 	call("stage_reply", replyInput, true)
 	if replies.Load() != 1 {
 		t.Fatalf("expected one reply, got %d", replies.Load())
+	}
+
+	// The target advances after the feature branch exists. Both a conflict and
+	// a stale target must be rejected before any source branch rewrite.
+	git(source, "checkout", "master")
+	if err := os.WriteFile(filepath.Join(source, "fixture.txt"), []byte("conflict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-am", "conflicting target")
+	conflictingTarget := git(source, "rev-parse", "HEAD")
+	git(source, "push", remote, "master")
+	rebaseInput := localRebaseInput{Project: project, MRIID: 7}
+	conflict := call("stage_local_rebase", rebaseInput, true)
+	if message, ok := conflict.Content[0].(*mcp.TextContent); !ok {
+		t.Fatalf("expected a text error, got %T", conflict.Content[0])
+	} else if !strings.Contains(message.Text, "rebase conflict") {
+		t.Fatalf("expected a rebase conflict, got %q", message.Text)
+	}
+	git(source, "checkout", "--detach", base)
+	if err := os.WriteFile(filepath.Join(source, "target.txt"), []byte("new target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(source, "add", "target.txt")
+	git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "advance target")
+	targetHead := git(source, "rev-parse", "HEAD")
+	git(source, "push", "--force-with-lease=refs/heads/master:"+conflictingTarget, remote, "HEAD:refs/heads/master")
+	rebase := readPreview("stage_local_rebase", rebaseInput)
+	if rebase.Payload["source_head"] != localHead || rebase.Payload["target_head"] != targetHead {
+		t.Fatalf("rebase did not bind the actual input refs: %+v", rebase.Payload)
+	}
+	rebaseExecute := executeWriteInput{RequestID: rebase.RequestID, Project: project, Operation: string(rebaseLocalMR), Payload: rebase.Payload}
+	call("execute_local_rebase", rebaseExecute, true)
+	if err := ledger.Approve(rebase.RequestID, "operator", "fixture", eff.Revision); err != nil {
+		t.Fatal(err)
+	}
+	git(remote, "update-ref", "refs/heads/master", conflictingTarget, targetHead)
+	call("execute_local_rebase", rebaseExecute, true)
+	if head := git(remote, "rev-parse", "refs/heads/"+branch); head != localHead {
+		t.Fatalf("staging, lack of approval or a moved target changed the source to %s", head)
+	}
+	git(remote, "update-ref", "refs/heads/master", targetHead, conflictingTarget)
+	moveSourceDuringPush.Store(true)
+	call("execute_local_rebase", rebaseExecute, true)
+	if head := git(remote, "rev-parse", "refs/heads/"+branch); head != targetHead {
+		t.Fatalf("the rebase overwrote a competing source update: got %s, want %s", head, targetHead)
+	}
+	git(remote, "update-ref", "refs/heads/"+branch, localHead, targetHead)
+	rebase = readPreview("stage_local_rebase", rebaseInput)
+	rebasedHead := rebase.Payload["rebased_head"]
+	rebaseExecute.RequestID, rebaseExecute.Payload = rebase.RequestID, rebase.Payload
+	if err := ledger.Approve(rebase.RequestID, "operator", "fixture", eff.Revision); err != nil {
+		t.Fatal(err)
+	}
+	call("execute_local_rebase", rebaseExecute, false)
+	call("execute_local_rebase", rebaseExecute, true)
+	if head := git(remote, "rev-parse", "refs/heads/"+branch); head != rebasedHead {
+		t.Fatalf("published head %s differs from the approved head %v", head, rebasedHead)
+	}
+	git(remote, "merge-base", "--is-ancestor", targetHead, "refs/heads/"+branch)
+	if content := git(remote, "show", "refs/heads/"+branch+":fixture.txt"); content != "updated" {
+		t.Fatalf("rebased branch lost the source changes: %q", content)
 	}
 }

@@ -27,9 +27,9 @@ still a deployment change.
 Use a client that supports MCP `2026-07-28`.
 
 The standard `serve` launches below read the operator configuration file and
-the credential from the environment variable named by `gitlab.tokenEnv`.
-Set `gitlab.caCertificate` for an internal CA. The separate macOS Keychain
-profiles accept the credential over stdin and keep `gitlab.tokenEnv` unset.
+the credential from the environment variable named by `connection.tokenEnv`.
+Set `connection.caCertificate` for an internal CA. The separate macOS Keychain
+profiles accept the credential over stdin and keep `connection.tokenEnv` unset.
 [Keychain and Compose setup](runbooks/local-review.md)
 
 ### Standalone binary (read-only profile)

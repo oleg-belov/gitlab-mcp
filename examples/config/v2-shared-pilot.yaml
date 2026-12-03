@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../docs/config/config.schema.json
+# Example B: shared pilot with one project exception (schema v2, CFG-01).
+# The authenticated shared HTTPS gateway supplies each request's GitLab
+# credential; the policy file carries none. Review reads only, even for a
+# user with a GitLab write role.
+#
+# Effective result: platform/api inherits the defaults (read, target main);
+# platform/web additionally allows release/1.2 while keeping main as the
+# default; platform/paused denies every operation explicitly (an explicit
+# empty operations list is a v2 denial — in v1 the same list inherits).
+# Unlisted projects have no access, and no write is available under a v2
+# profile.
+schemaVersion: 2
+
+profile: shared-review
+
+connection:
+  gitlabUrl: https://gitlab.example.internal
+
+policy:
+  projects:
+    platform/api: {}
+    platform/web:
+      targets:
+        allowed: [main, release/1.2]
+    platform/paused:
+      operations: []
+
+workflow:
+  reviewPrompt: workflow/review.md

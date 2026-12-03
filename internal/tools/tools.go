@@ -536,7 +536,7 @@ func capabilitiesHandler(ctx context.Context, deps Deps, in branchInput) (*capab
 		if deps.LocalPublish {
 			op := config.Operation(action.Action)
 			rules := deps.Effective.ProjectRules(in.Project)
-			if op != config.OpRead && rules.Operations[op] {
+			if op != config.OpRead && rules.Allows(op) {
 				action.Allowed = true
 				action.Reason = "configured for local publishing; operator approval and GitLab authorization required"
 				if op == config.OpComment {

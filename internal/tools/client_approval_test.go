@@ -78,7 +78,7 @@ func TestClientApprovalForLocalInlineDiscussion(t *testing.T) {
 		if confirmations.Add(1) == 1 {
 			return &mcp.ElicitResult{Action: "decline"}, nil
 		}
-		return &mcp.ElicitResult{Action: "accept"}, nil
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": "Approve"}}, nil
 	}}
 	client, err := mcp.NewClient(&mcp.Implementation{Name: "operator-client", Version: "1"}, opts).Connect(ctx, ct,
 		&mcp.ClientSessionOptions{ProtocolVersion: "2026-07-28"})
@@ -128,8 +128,23 @@ func TestClientApprovalForLocalInlineDiscussion(t *testing.T) {
 
 func TestClientApprovalForLocalReply(t *testing.T) {
 	const body = "The approved test reset is present."
-	for _, action := range []string{"unsupported", "decline", "cancel", "accept"} {
-		t.Run(action, func(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		response *mcp.ElicitResult
+		approved bool
+	}{
+		{name: "unsupported"},
+		{name: "decline", response: &mcp.ElicitResult{Action: "decline"}},
+		{name: "cancel", response: &mcp.ElicitResult{Action: "cancel"}},
+		{name: "empty acceptance", response: &mcp.ElicitResult{Action: "accept", Content: map[string]any{}}},
+		{name: "accept with decline selected", response: &mcp.ElicitResult{
+			Action: "accept", Content: map[string]any{"decision": "Decline"},
+		}},
+		{name: "accept with approve selected", approved: true, response: &mcp.ElicitResult{
+			Action: "accept", Content: map[string]any{"decision": "Approve"},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			f := newWriteFake()
 			h := newHarness(t, &f.fakeGitLab, f.handler(), writesPolicy)
 			deps := h.deps
@@ -147,7 +162,7 @@ func TestClientApprovalForLocalReply(t *testing.T) {
 			ctx := t.Context()
 			go func() { _ = server.Run(ctx, st) }()
 			opts := &mcp.ClientOptions{}
-			if action != "unsupported" {
+			if test.response != nil {
 				opts.ElicitationHandler = func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 					for _, want := range []string{body, "platform/sandbox", "d1", "head="} {
 						if !strings.Contains(req.Params.Message, want) {
@@ -157,7 +172,7 @@ func TestClientApprovalForLocalReply(t *testing.T) {
 					if f.notesCreated.Load() != 0 {
 						t.Error("GitLab received a write before the confirmation")
 					}
-					return &mcp.ElicitResult{Action: action}, nil
+					return test.response, nil
 				}
 			}
 			client, err := mcp.NewClient(&mcp.Implementation{Name: "operator-client", Version: "1"}, opts).Connect(ctx, ct,
@@ -167,7 +182,7 @@ func TestClientApprovalForLocalReply(t *testing.T) {
 			}
 			defer client.Close()
 			args := map[string]any{"project": "platform/sandbox", "mr_iid": 1, "discussion_id": "d1", "body": body}
-			if action != "accept" {
+			if !test.approved {
 				if msg := callErrOn(t, client, "stage_reply", args); !strings.Contains(msg, "approv") {
 					t.Fatalf("expected an approval failure: %s", msg)
 				}
@@ -264,7 +279,9 @@ func TestClientApprovalContinuation(t *testing.T) {
 	}
 	retry := mcp.CallToolParams{
 		Name: "stage_reply", Arguments: args, RequestState: initial.RequestState,
-		InputResponses: mcp.InputResponseMap{inputID: &mcp.ElicitResult{Action: "accept"}},
+		InputResponses: mcp.InputResponseMap{inputID: &mcp.ElicitResult{
+			Action: "accept", Content: map[string]any{"decision": "Approve"},
+		}},
 	}
 	edited := retry
 	changed := args
@@ -280,12 +297,12 @@ func TestClientApprovalContinuation(t *testing.T) {
 			t.Fatalf("%s: expected an approval mismatch, got %+v", test.name, res)
 		}
 	}
-	retry.InputResponses[inputID] = &mcp.ElicitResult{Action: "decline"}
+	retry.InputResponses[inputID] = &mcp.ElicitResult{Action: "accept", Content: map[string]any{}}
 	if res := stage(first, &retry); !res.IsError || !strings.Contains(textOf(res), "not approved") {
-		t.Fatalf("declined continuation was not rejected: %+v", res)
+		t.Fatalf("empty client acceptance was not rejected: %+v", res)
 	}
-	retry.InputResponses[inputID] = &mcp.ElicitResult{Action: "accept"}
+	retry.InputResponses[inputID] = &mcp.ElicitResult{Action: "accept", Content: map[string]any{"decision": "Approve"}}
 	if res := stage(first, &retry); !res.IsError || !strings.Contains(textOf(res), "no matching client approval") {
-		t.Fatalf("expected the declined continuation to be single-use, got %+v", res)
+		t.Fatalf("expected the rejected continuation to be single-use, got %+v", res)
 	}
 }

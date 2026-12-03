@@ -20,6 +20,7 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 | [Follow-on · Publish local commits](#follow-on--publish-local-commits) | GLM-17 | An operator hands off a specific local commit through a qualified, scoped import and approves its first push to an allowed feature branch. |
 | [Follow-on · Shared HTTPS review](#follow-on--shared-https-review) | GLM-18 | A qualified organization gateway exposes read tools using a server token or authenticated user delegation. |
 | [Follow-on · Local Keychain approval](#follow-on--local-keychain-approval) | GLM-19 | A local MCP client reviews one GitLab project after native Keychain confirmation. |
+| [Follow-on · Config-first policy](#follow-on--config-first-policy) | CFG-01–07 | A v2 config drives a review launch path with identical resolved behavior in YAML and JSON (CFG-03), `init`/`validate`/`doctor` report schema, profile, credential source and provenance (CFG-04), the shared read-only pilot is qualified with rollback evidence (CFG-06); CFG-05 is superseded by the single-format decision. |
 
 ## M0 · Public project foundation
 
@@ -139,6 +140,14 @@ The workspace started empty. All tasks are open and role owners are proposed. St
 - **Work.** Fetch an already-pushed source branch and its policy-selected integration or release target from the configured GitLab remote into an isolated workspace. The operator uses their own Git tooling for the initial push. Use Git-native ref validation, fixed argument shapes, a fixed HTTPS remote and constrained Git config and credential handling. Bind the preview to exact source, target and rebased commits. Recheck the target before publication and require an explicit lease against the approved source head when publishing back to the feature branch. Surface conflicts for operator resolution. Treat the GitLab MR rebase API as a candidate only if it can preserve approval and concurrency guarantees. [GitLab rebase API](https://docs.gitlab.com/api/merge_requests/#rebase-a-merge-request)
 - **Acceptance.** On the qualified Docker profile, the server fetches and rebases an already-pushed feature branch onto its integration branch and an already-pushed release fix onto its versioned target, with no host repository mount. Each uses the same target as its MR. A missing remote source explains how to push it first. A stale target detected before publication requires a new preview, a competing source update fails the lease, and a conflicting rebase or protected-branch denial leaves GitLab unchanged. The Git child process passes the egress checks. If using GitLab's asynchronous rebase, verify the completed outcome separately from request acceptance.
 - **Evidence (2026-12-01, `feature/m2-approved-writes`).** `internal/gitwork`: fixed remote, refs validated via `git check-ref-format`, hooks disabled on every invocation (untrusted content never executes), credentials only via a workspace credential-helper script reading the token env var (never in args/URLs/logs). `rebase_publish` staged through the approval flow: the preview binds exact source/target/rebased heads; execute re-fetches and re-verifies both heads before consuming, re-rebases, and publishes with `--force-with-lease` against the approved source head (target-branch publication leases the target head). Executed checks with real local git: exact head binding; missing remote source explains the push-first handoff; clean rebase publishes target+source commits; **conflict aborts the rebase and stages nothing**; **a competing source push after approval fails the publish (state digest / lease)** with the remote tip unchanged; a protected-branch denial surfaces as `GitLab denied the push` with the remote unchanged. Gaps: host-repository-free Docker qualification (GLM-09 stage A) and native-git egress re-check remain runtime evidence; the GitLab MR rebase API was not used (git-native preserves approval + concurrency guarantees).
+
+- **Local workday evidence (2026-12-03).** A Docker fixture used Git 2.49.1,
+  authenticated HTTPS, and MCP to rebase an open MR onto its `master` target
+  in the session's bare repository. A conflict stopped staging. An unapproved
+  request and a moved target left the source unchanged. An update during the
+  push won the source lease, and a fresh approval published the exact previewed
+  commit with the target in its history. Live GitLab, the release target path,
+  and deployment egress qualification remain open.
 
 ### GLM-13 · Package the MR workflow skills and prompts
 
@@ -260,6 +269,214 @@ The workspace started empty. All tasks are open and role owners are proposed. St
   arguments and connection. Codex desktop and the Docker workday completed
   native accept and decline on MCP `2026-07-28`, and execution sent the
   approved inline comment once to the HTTPS fixture.
+- **Explicit approval evidence (2026-12-03).** The bundled Codex app server
+  (0.173.0-alpha.4.1) received the exact staged reply and required decision
+  from the Docker publishing profile against an HTTPS fixture. An explicit
+  approval returned the executable preview. An empty acceptance, a decline,
+  and a Full Access session with approval policy `never` each denied staging.
+
+## Follow-on · Config-first policy
+
+The proposed PRD ticket IDs below come from the config, policy and setup PRD
+(2026-12-03). The first two are delivered; the rest record the accepted scope.
+
+### CFG-01 · Lock the config contract and compatibility fixtures
+
+**Owner:** Go runtime maintainer. **Depends on:** None.
+
+- **Work.** Document the v2 profiles, precedence, field schema and intentional
+  limits in the configuration reference; ship equivalent YAML/JSON fixtures for
+  the contract examples plus the legacy v1 fixtures, with an executable
+  expected-decision matrix. No production behavior changes.
+- **Acceptance.** The examples resolve to documented outcomes for inherited
+  defaults, an added branch, explicit empty operations and an unlisted project;
+  tests and fixtures distinguish v1 empty-list inheritance from v2 denial.
+- **Evidence (2026-12-03, `feature/config-policy-v2`).**
+  [docs/config/reference.md](../config/reference.md) gains the schema-v2
+  section (profiles, fields, resolution and denial rules, the Example B
+  decision matrix, deliberate v1→v2 differences, v2 revision semantics,
+  fixture links). Fixtures: `examples/config/v2-minimal-local.yaml`,
+  `examples/config/v2-shared-pilot.yaml` and its `.json` twin. Tests
+  (`internal/config/v2_test.go`): `TestV2ExampleFixturesLoadAndDecide` proves
+  the matrix from the shipped files in both formats (one shared revision);
+  `TestV2EmptyOperationsDenyWhileV1Inherits` pins the empty-list difference.
+  Gap: the examples are not yet launchable — profile wiring is CFG-03.
+- **Addendum (2026-12-03, single-format decision).** The maintainer replaced
+  the dual-schema plan: v2 is the only format. `organization.yaml` and
+  `organization-override.yaml` are schema 2; the ADR-0001 override
+  target+template contract is proven by `TestOverrideFixtureChangesTargetAndTemplate`,
+  and the retired-v1 dispatch test was replaced by the migration-hint
+  rejection test (`TestParseSingleSchema`). The empty-list difference is now
+  v2-only behavior (`TestV2EmptyOperationsDeny`).
+- **Addendum (2026-12-03, v1 accepted for migration).** The maintainer
+  restored the PRD's dual-schema scope for this release: schema 2 stays
+  canonical, and the deprecated schema 1 layout is parsed again for migration
+  with its original semantics and revision (`internal/config/v1.go`), so an
+  existing v1 deployment does not break on upgrade and the
+  integrationBranch→targets.default hazard cannot hit an unchanged file. The
+  v2 examples stay canonical; the migration guide documents the mapping
+  (including `defaults.integrationBranch` → `policy.defaults.targets.default`,
+  whose silent `main` fallback the guide now warns about).
+
+### CFG-02 · Parse and resolve strict v2 YAML and JSON
+
+**Owner:** Go runtime maintainer. **Depends on:** CFG-01.
+
+- **Work.** Add schema dispatch, one typed normalized model, defensive
+  validation, source provenance and a deterministic v2 revision. Keep the v1
+  parser and resolver intact; bound parsing; emit path-specific, redacted
+  errors.
+- **Acceptance.** Equivalent YAML and JSON produce identical behavior and
+  revision; semantic edits move the revision and cosmetic ones do not;
+  unknown keys, duplicates, malformed refs, scalar type drift, nulls, wrong
+  schema, prohibited YAML constructs and write operations under either v2
+  profile fail; existing v1 tests pass unchanged.
+- **Evidence (2026-12-03, `feature/config-policy-v2`).**
+  `internal/config/v2.go`: `ParsePolicy`/`LoadPolicy` dispatch on
+  schemaVersion — v1 to the untouched legacy parser, v2 to a strict node-tree
+  walker, other versions rejected. `V2Effective` model with
+  builtin/defaults/project provenance; `policy2-` revision over sorted sets.
+  Executed: YAML/JSON equivalence incl. revision; 33-case rejection table
+  (unknown/duplicate keys, multiple documents, aliases, merge keys, custom
+  tags, nulls, type drift, wildcard paths, malformed refs, orphan workflow
+  keys, and targeted write denial `…exceeds the shared-review profile; remove
+  it. No write-enabled v2 profile is available`); origin errors redact
+  embedded credentials; 256 KiB parse bound; `mise run check` and
+  `mise run test` (race) green with the v1 test file untouched. Gaps:
+  launch-path binding (CFG-03), CLI commands (CFG-04), migration preview
+  (CFG-05).
+- **Addendum (2026-12-03, single-format decision).** Maintainer decision:
+  v2 replaces the retired v1 layout — one schema, one parser and one resolved
+  model (`config.Parse`/`Load`); a v1 file is rejected with its rename list
+  instead of being parsed. `profile: stdio` was added for the direct server,
+  and `connection.tokenEnv`, `requiredApprovals` and
+  `targets.releaseTarget` carry the launch-path settings. Write operations
+  parse as ordinary policy; enforcement lives at the entry points, which now
+  gate profile compatibility (stdio serve ↔ `stdio`, serve-http ↔
+  `shared-review` and refuses write-enabled policies, local launcher ↔
+  `local-review`). Executed: unified `Effective` model with provenance and
+  the `policy2-` revision incl. approvals and release target; all
+  capabilities, tools and cmd tests migrated to schema 2; example and
+  local-keychain policies rewritten; entry-point profile-gate tests pass;
+  `mise run check`, `mise run test` (race) and `mise run smoke` green.
+  Entry-point profile binding landed with this swap, ahead of CFG-03's
+  remaining runtime work; open gaps at the time: CLI commands (CFG-04, since
+  delivered), migration preview (CFG-05, since superseded), shared pilot
+  qualification (CFG-06, still open).
+- **Addendum (2026-12-03, v1 parser restored for migration).** The version
+  gate dispatches again: an unquoted `1` goes to `parseV1` (strict
+  `KnownFields` decode, the original validation errors, and v1 resolution
+  semantics including empty-operations-inherits-baseline), `2` to the v2
+  walker, anything else rejected. The v1 conversion builds the unified
+  `Effective` model (implied `stdio` profile, `LegacySchema` marker) and
+  computes the revision with the original v1 algorithm, so an unchanged v1
+  file keeps its revision and outstanding approvals stay valid; migrating to
+  a schema 2 file moves the revision by design. Executed:
+  `internal/config/v1_test.go` (acceptance, rejection table, resolve,
+  redaction), `TestV1RevisionMatchesTheOriginalAlgorithm` as the golden
+  proof that the digest is byte-identical with the retired loader,
+  `TestV1IntegrationBranchSeedsDefaultTarget` for the migration mapping,
+  and `TestV1EmptyOperationsInheritBaseline` for the inherited-baseline
+  divergence from v2. `mise run check`, `mise run test` (race) green.
+
+### CFG-03 · Wire profile and effective policy into real launch paths
+
+**Owner:** Go runtime maintainer. **Depends on:** CFG-02.
+
+- **Work.** Reuse the existing review launchers and authorization gate. Bind
+  the resolved profile to the launch entry point; use the resolved allowed
+  projects, targets and operations as the enforcement input. Preserve
+  per-user delegation in shared review.
+- **Acceptance.** Neither review runtime registers a write tool. Mismatched
+  entry points fail before binding. A missing shared user credential fails
+  closed without server-token fallback. A denied project/action makes no
+  GitLab call. A project with explicit empty operations cannot read.
+  Identities with different GitLab permissions get different results.
+  Publishing/approval regressions still pass.
+- **Evidence (2026-12-03, `feature/config-policy-v2`).** Landed with the
+  single-format swap (`feat(config)!: make schema v2 the only policy
+  format`). `serve` requires `profile: stdio` (buildDeps gate) and
+  `connection.tokenEnv`; `serve-http` requires `shared-review`, refuses
+  write-enabled policies before binding, and keeps the existing fail-closed
+  credential order (server token only when configured, otherwise exactly one
+  gateway user header, else 403 — `TestSharedHTTPGitLabCredentials` proves
+  per-user delegation and that alice/bob/no-project identities get different
+  results); `serve-local-review`/`serve-local-publish` require
+  `local-review` with the read-only and write-grant checks
+  (`cmd/gitlab-mcp/local_review_test.go`). Review runtimes register only
+  read tools (`TestWriteGateRegistration`); the capability gate re-enforces
+  policy at execution before any GitLab call, and an explicit
+  `operations: []` project denies reads at the policy line
+  (`TestV2EmptyOperationsDeny`, gate policy-denial tests). All publishing,
+  approval and workday regressions pass under the unified model
+  (`mise run test` race green). Gap: live pilot qualification with two real
+  identities stays CFG-06.
+- **Addendum (2026-12-03, shared-review identity).** Schema 2 shared-review
+  is strictly per-user: the parser now rejects `connection.tokenEnv` under
+  the profile (the editor schema carries the same rule), so the handler's
+  service-token branch is unreachable from a v2 policy and a missing gateway
+  credential fails closed with 403
+  (`TestSharedHTTPGitLabCredentials`). The retired schema 1 layout keeps its
+  historical service-credential precedence on `serve-http` and every entry
+  point prints a deprecation warning naming the identity consequence
+  (`TestSharedHTTPPolicyGate`,
+  `TestLegacySharedHTTPKeepsServiceCredentialPrecedence`); `validate` and
+  `doctor` label the legacy file and its implied profile. Workflow prompts
+  now route through the capability gate like every read tool, and the
+  regression test counts GitLab API calls to prove a paused
+  (`operations: []`) project makes none (`TestPromptsDenyPausedProject`).
+
+### CFG-04 · Ship init, machine-readable validate, and offline doctor
+
+**Owner:** Go runtime maintainer. **Depends on:** CFG-02.
+
+- **Work.** Generate YAML or JSON starter configs, add structured validation
+  output, and explain the profile, credential source, revision, rule
+  provenance and unsupported actions. Keep offline checks free of network
+  requests.
+- **Acceptance.** Generated configs revalidate in both formats; no project
+  argument grants nothing; invalid input exits nonzero with a usable reason.
+  Output never includes a token. Offline doctor marks runtime and GitLab
+  access not checked. CLI snapshot tests cover one minimal local setup and
+  one shared denial.
+- **Evidence (2026-12-03, `feature/config-policy-v2`, `afa955a`).**
+  `cmd/gitlab-mcp/config_cli.go`: `init` emits a minimal starter policy for
+  every profile in YAML or JSON and revalidates it through the strict loader
+  before printing — invalid profile/origin/project fail with the parser's
+  field-path diagnostic; without `--project` the allowlist is empty
+  (`TestGenerateConfigRevalidates` proves zero projects over all profile ×
+  format combinations; `TestGenerateConfigSnapshot` pins the minimal local
+  setup text). `validate --format json` emits the redacted summary with
+  per-rule provenance (`internal/config` Summary gained
+  operations/approvals/target sources; `TestValidateJSONFormat` asserts
+  schema, profile, credential source, provenance and revision, and that a
+  set token value never appears). `doctor` is offline by default:
+  `TestDoctorReport` proves the not-checked labels for runtime, GitLab
+  access and the running revision across profiles, the per-project intent
+  line, and the profile-specific next step; no network, TLS or Keychain
+  interaction exists on the path. The shared denial is covered by the Example
+  B decision matrix fixture (paused project, unlisted project, blocked write)
+  and the doctor output states that anything not listed is blocked and makes
+  no GitLab call. Executed against the built binary: `init | validate` round
+  trip, doctor for `v2-shared-pilot.yaml`, JSON validate. `mise run check`,
+  `mise run test` (race), `mise run smoke` green.
+
+### CFG-05 · Add a no-write migration preview
+
+**Status: superseded (2026-12-03).** The single-format decision removed the
+v1 parser, so there is nothing to convert from: a retired-layout file is
+rejected at load with its full rename list
+(`checkSchemaVersion`/`v1MigrationHint` in `internal/config/v2.go`), and
+`docs/config/reference.md` carries the step-by-step migration. Keeping a
+second parser alive only to preview conversions would reintroduce the
+dual-schema surface the decision removed. Activation always stays with the
+normal validate → diff → restart rollout.
+- **Addendum (2026-12-03, v1 parser restored).** With schema 1 parsing again
+  for migration, the rationale above no longer holds — but the conclusion
+  does: no preview command is needed, because a v1 file keeps parsing with
+  its own semantics and revision, so an operator can diff the effective
+  policy directly. Migration stays a validate → diff → restart rollout, and
+  pending v1 approvals intentionally expire at the v1→v2 revision switch.
 
 ## Sources and handoff
 

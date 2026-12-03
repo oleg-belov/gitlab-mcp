@@ -24,9 +24,10 @@ eight hours when explicitly configured.
 
 3. Set your GitLab HTTPS origin and project in
    [review.yaml](../../examples/local-keychain/review.yaml) and, for publishing,
-   [publish.yaml](../../examples/local-keychain/publish.yaml). Match the
-   integration branch in the publishing policy to your project.
-   Leave `gitlab.tokenEnv` unset.
+   [publish.yaml](../../examples/local-keychain/publish.yaml). Keep the
+   profile `local-review` and match the allowed targets in the publishing
+   policy to your project. Leave `connection.tokenEnv` unset — the launcher
+   supplies the credential.
 4. In [compose.yaml](../../examples/local-keychain/compose.yaml), set `user`
    to the UID and GID from `id -u` and `id -g`. For publishing, set the Git
    author name and email. The Compose file selects the local image, mounts
@@ -106,12 +107,17 @@ approval_policy = { granular = { sandbox_approval = false, rules = false, mcp_el
 approvals_reviewer = "user"
 ```
 
-Open a fresh connection and approve Keychain access. Each staging call
-displays the exact project, operation, current state and payload before the
-client asks you to accept or decline. After acceptance, the staging call
-returns the approved preview. Execute it from the same connection before
-its deadline. Stage a fresh preview if you decline, the connection closes,
-the preview expires, or the branch or thread changes.
+Open a fresh chat with MCP elicitation enabled in its effective permissions
+and connect to the publishing server. Each staging call asks for a decision
+and displays the exact project, operation, current state and payload.
+Select **Approve** and submit the form to receive an executable preview.
+An empty response or **Decline** leaves the write unapproved. If the chat
+runs with `approval_policy = "never"`, Codex can suppress the form. Open
+a chat with the policy above before retrying the staging call.
+
+Execute the approved preview from the same connection before its deadline.
+Stage a fresh preview if you decline, the connection closes, the preview
+expires, or the branch or thread changes.
 [Codex app-server approval requests](https://learn.chatgpt.com/docs/app-server#api-overview)
 
 ### Enable one workday
@@ -142,8 +148,11 @@ of the publishing credential in Keychain and select **Allow Once**.
 Open Codex chats after the server reports that the workday is enabled.
 They share the approved credential through the private Docker socket.
 Each chat has its own write approvals. The server disconnects all chats
-at the eight-hour deadline. To end access earlier, press Ctrl-C in the
-terminal that started the workday, or run
+at the eight-hour deadline. After a workday restart, wait for the server to
+report that it is enabled, then reconnect the Codex MCP client. Each connector
+makes one connection attempt. Reconnect after a failed attempt or disconnect.
+To end access earlier, press Ctrl-C in the terminal that started the workday,
+or run
 `docker --context desktop-linux stop gitlab-mcp-workday`.
 The workday profile trusts the Mac login session and Docker daemon.
 [Workday decision](../arc42/adr/0006-local-workday-session.md)
@@ -187,6 +196,29 @@ GitLab authorizes each write. The profile trusts the Mac login session and
 local Docker daemon. See the [publishing decision](../arc42/adr/0005-local-publish-approval.md)
 and [egress qualification](egress.md).
 
+### Rebase an existing merge request
+
+Use `stage_local_rebase` with the project path and MR IID. The MR must be
+open in the configured project, with an unprotected source under the feature
+prefix and a policy-permitted target. The source-only commits must be linear.
+The publishing container fetches both branches directly from GitLab and
+prepares the rebase in its bare repository. The token needs **Branch Read**,
+**Merge Request Read**, **Code Download**, and **Code Push**. GitLab must allow
+the token identity to force-push the source branch.
+[REST permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/)
+· [Git permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_other/)
+
+Review the source, target and rebased commit IDs in the preview. Approve it
+and call `execute_local_rebase` from the same connection with the unchanged
+payload. The server checks both input heads again, pushes the approved commit
+with a source-branch lease, and confirms the resulting source head in GitLab.
+This rebase uses the pushed source branch, so commits that exist only in a
+host checkout do not enter the preview.
+
+A conflict stops staging. A changed head requires a fresh preview. If GitLab
+does not confirm the push, compare `get_branch` with the approved rebased SHA
+before staging again.
+
 ### Push an exact commit to an existing merge request
 
 Use `get_merge_request` to identify the current source head. The selected
@@ -210,7 +242,7 @@ branch to still be at the approved base. Verify the result with `get_branch`.
 
 ### Post a new inline discussion
 
-Add `comment` to `defaults.permittedOperations` in the publishing policy
+Add `comment` to `defaults.operations` in the publishing policy
 and open a new session. The fine-grained token needs Merge Request Read and
 Create. [GitLab REST permissions](https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens_rest/#merge-request)
 

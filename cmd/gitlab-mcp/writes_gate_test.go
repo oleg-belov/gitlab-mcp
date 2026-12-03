@@ -13,15 +13,17 @@ import (
 )
 
 const gatePolicy = `
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
-defaults:
-  permittedOperations: [read, comment, write_branch, create_mr]
-  requiredApprovals: 1
-projects:
-  - id: platform/sandbox
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/sandbox: {}
 `
 
 // TestValidateLaunchFlags: the write gate is fail closed — staged writes need
@@ -69,7 +71,7 @@ func gateSession(t *testing.T, enableWrites, withWorkspace bool) *mcp.ClientSess
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := gitlab.New(gitlab.Options{Origin: eff.File.Gitlab.Origin, Token: "gate-test"})
+	client, err := gitlab.New(gitlab.Options{Origin: eff.Connection.GitlabURL, Token: "gate-test"})
 	if err != nil {
 		t.Fatal(err)
 	}

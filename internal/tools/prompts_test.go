@@ -11,19 +11,22 @@ import (
 // promptsPolicy configures the organization workflow document so the
 // customization path is exercised end to end.
 const promptsPolicy = `
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
-defaults:
-  permittedOperations: [read]
+policy:
+  defaults:
+    operations: [read]
+  projects:
+    platform/sandbox:
+      targets:
+        allowed: [main]
 workflow:
   reviewPrompt: workflow/review.md
-projects:
-  - id: platform/sandbox
-    targets:
-      permitted: [main]
-    templates:
+  projects:
+    platform/sandbox:
       mrTemplate: .gitlab/merge_request_templates/Default.md
       mrTemplateRef: main
 `
@@ -32,16 +35,9 @@ const orgReviewDoc = "IyBPcmdhbml6YXRpb24gcmV2aWV3IHdvcmtmbG93CkNoZWNrIHRoZSBjaG
 
 // decodes to "# Organization review workflow\nCheck the change-risk matrix before reviewing."
 
-func newPromptsHarness(t *testing.T) *harness {
+func newPromptsHarness(t *testing.T, f *fakeGitLab, policy string) *harness {
 	t.Helper()
-	f := &fakeGitLab{
-		projects: map[string]int{"platform/sandbox": 30},
-		branches: map[string]fakeBranch{},
-		files: map[string]fakeFile{
-			"main:workflow/review.md": {content: orgReviewDoc, sha: "org1", commitID: "c1"},
-		},
-	}
-	h := newHarness(t, f, f.handler(), promptsPolicy)
+	h := newHarness(t, f, f.handler(), policy)
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "gitlab-mcp-test", Version: "test"}, nil)
 	Register(server, h.deps)
@@ -61,7 +57,13 @@ func newPromptsHarness(t *testing.T) *harness {
 // TestPromptsDiscoveredAndGrounded: a second agent discovers the three
 // default workflows and gets policy-grounded instructions.
 func TestPromptsDiscoveredAndGrounded(t *testing.T) {
-	h := newPromptsHarness(t)
+	h := newPromptsHarness(t, &fakeGitLab{
+		projects: map[string]int{"platform/sandbox": 30},
+		branches: map[string]fakeBranch{},
+		files: map[string]fakeFile{
+			"main:workflow/review.md": {content: orgReviewDoc, sha: "org1", commitID: "c1"},
+		},
+	}, promptsPolicy)
 
 	list, err := h.client.ListPrompts(context.Background(), nil)
 	if err != nil {
@@ -128,5 +130,52 @@ func TestPromptsDiscoveredAndGrounded(t *testing.T) {
 		Arguments: map[string]string{"project": "platform/sandbox"},
 	}); err == nil {
 		t.Fatal("missing discussion_id must fail")
+	}
+}
+
+// pausedPromptsPolicy keeps the organization workflow document configured for
+// a project whose operations are explicitly empty (operator-paused), so the
+// prompt path is exercised where it would fetch repository content.
+const pausedPromptsPolicy = `
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
+  tokenEnv: GITLAB_MCP_TOKEN
+policy:
+  defaults:
+    operations: [read]
+  projects:
+    platform/paused:
+      operations: []
+      targets:
+        allowed: [main]
+workflow:
+  reviewPrompt: workflow/review.md
+`
+
+// TestPromptsDenyPausedProject: a listed project with operations: [] must
+// fail the prompt like any read tool — and without a single GitLab API call,
+// even though workflow.reviewPrompt points at a file that exists in the fake.
+func TestPromptsDenyPausedProject(t *testing.T) {
+	f := &fakeGitLab{
+		projects: map[string]int{"platform/paused": 30},
+		branches: map[string]fakeBranch{},
+		files: map[string]fakeFile{
+			"main:workflow/review.md": {content: orgReviewDoc, sha: "org1", commitID: "c1"},
+		},
+	}
+	h := newPromptsHarness(t, f, pausedPromptsPolicy)
+
+	before := f.calls()
+	_, err := h.client.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "review_mr",
+		Arguments: map[string]string{"project": "platform/paused", "mr_iid": "1"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not permitted") {
+		t.Fatalf("paused project must fail the prompt with a policy denial, got: %v", err)
+	}
+	if got := f.calls(); got != before {
+		t.Fatalf("denied prompt must not reach GitLab, saw %d API calls", got-before)
 	}
 }

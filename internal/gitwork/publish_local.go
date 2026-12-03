@@ -20,8 +20,8 @@ const MaxPublishPatch = 1 << 20
 var objectID = regexp.MustCompile("^[0-9a-f]{40}$")
 
 // LocalPublisher prepares and publishes commits in a session-owned bare
-// repository. The remote is pinned by the operator, and patches never check
-// out files, run hooks, or read from a host repository.
+// repository. The remote is pinned by the operator. Preparation never checks
+// out files, runs hooks, or reads from a host repository.
 type LocalPublisher struct {
 	root, remote, token, name, email string
 	caCertificate                    string
@@ -44,6 +44,7 @@ func NewLocalPublisher(ctx context.Context, root, remote, token, name, email, ca
 		{"remote.origin.url", remote},
 		{"remote.origin.promisor", "true"},
 		{"remote.origin.partialclonefilter", "blob:none"},
+		{"replay.refAction", "print"},
 	} {
 		if _, err := p.git(ctx, "", "", false, "config", "--local", kv[0], kv[1]); err != nil {
 			return nil, err
@@ -145,7 +146,7 @@ func (p *LocalPublisher) applyPatch(ctx context.Context, target, patch, expected
 // PushNew uses a lease that requires the destination to be absent. The dry
 // run authenticates to GitLab's receive-pack without updating the repository.
 func (p *LocalPublisher) PushNew(ctx context.Context, branch, head string, dryRun bool) error {
-	return p.pushWithLease(ctx, branch, head, "", "*", dryRun)
+	return p.pushWithLease(ctx, branch, head, "", pushNew, dryRun)
 }
 
 // PushUpdate replaces exactly base with its child. The lease protects against
@@ -154,8 +155,23 @@ func (p *LocalPublisher) PushUpdate(ctx context.Context, branch, base, head stri
 	if !objectID.MatchString(base) {
 		return errors.New("invalid expected source head")
 	}
-	return p.pushWithLease(ctx, branch, head, base, " ", dryRun)
+	return p.pushWithLease(ctx, branch, head, base, pushFastForward, dryRun)
 }
+
+// PushRebase replaces a source branch with the prepared rebased commit. The
+// lease permits the rewrite only while the source remains at its approved SHA.
+func (p *LocalPublisher) PushRebase(ctx context.Context, branch, sourceHead, rebasedHead string, dryRun bool) error {
+	if !objectID.MatchString(sourceHead) {
+		return errors.New("invalid expected source head")
+	}
+	return p.pushWithLease(ctx, branch, rebasedHead, sourceHead, pushForced, dryRun)
+}
+
+const (
+	pushNew         = "*"
+	pushFastForward = " "
+	pushForced      = "+"
+)
 
 func (p *LocalPublisher) pushWithLease(ctx context.Context, branch, head, base, status string, dryRun bool) error {
 	if err := ValidateRef(branch); err != nil {
@@ -169,7 +185,7 @@ func (p *LocalPublisher) pushWithLease(ctx context.Context, branch, head, base, 
 	if _, err := p.git(ctx, "", "", false, "cat-file", "-e", head+"^{commit}"); err != nil {
 		return errors.New("prepared commit is unavailable in this session")
 	}
-	if base != "" {
+	if status == pushFastForward {
 		parent, err := p.git(ctx, "", "", false, "rev-parse", "--verify", head+"^")
 		if err != nil || parent != base {
 			return errors.New("prepared commit is not a fast-forward from the expected source head")

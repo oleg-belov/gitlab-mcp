@@ -59,17 +59,19 @@ func newFake(t *testing.T, f *fakeGitLab) (*httptest.Server, *gitlab.Client) {
 }
 
 const gatePolicy = `
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
-defaults:
-  permittedOperations: [read, comment, write_branch, create_mr]
-  requiredApprovals: 1
-projects:
-  - id: platform/sandbox
-  - id: platform/restricted
-    permittedOperations: [read]
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/sandbox: {}
+    platform/restricted:
+      operations: [read]
 `
 
 func testPolicy(t *testing.T) *config.Effective {

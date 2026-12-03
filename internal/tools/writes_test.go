@@ -18,18 +18,20 @@ import (
 )
 
 const writesPolicy = `
-schemaVersion: 1
-gitlab:
-  origin: https://gitlab.example.internal
+schemaVersion: 2
+profile: stdio
+connection:
+  gitlabUrl: https://gitlab.example.internal
   tokenEnv: GITLAB_MCP_TOKEN
-defaults:
-  permittedOperations: [read, comment, write_branch, create_mr]
-  requiredApprovals: 1
-projects:
-  - id: platform/sandbox
-    targets:
-      permitted: [main, release/18.5]
-      releaseTarget: release/18.5
+policy:
+  defaults:
+    operations: [read, comment, write_branch, create_mr]
+    requiredApprovals: 1
+  projects:
+    platform/sandbox:
+      targets:
+        allowed: [main, release/18.5]
+        releaseTarget: release/18.5
 `
 
 // writeFake extends the read fake with stateful write endpoints.

@@ -45,6 +45,12 @@ func main() {
 		case "validate":
 			runValidate(os.Args[2:])
 			return
+		case "init":
+			runInit(os.Args[2:])
+			return
+		case "doctor":
+			runDoctor(os.Args[2:])
+			return
 		case "approve":
 			runApprove(os.Args[2:])
 			return
@@ -176,8 +182,8 @@ func enableWriteTools(server *mcp.Server, deps *tools.Deps, approvalStore, works
 	deps.Ledger = ledger
 	if workspaceDir != "" {
 		ws, err := gitwork.NewWorkspace(workspaceDir, gitwork.Remote{
-			URL:      deps.Effective.File.Gitlab.Origin,
-			TokenEnv: deps.Effective.File.Gitlab.TokenEnv,
+			URL:      deps.Effective.Connection.GitlabURL,
+			TokenEnv: deps.Effective.Connection.TokenEnv,
 		})
 		if err != nil {
 			return err
@@ -193,15 +199,34 @@ func enableWriteTools(server *mcp.Server, deps *tools.Deps, approvalStore, works
 	return nil
 }
 
+// warnLegacySchema tells the operator on stderr that the loaded policy uses
+// the retired schema 1 layout, which stays accepted for migration this
+// release. The note names what still behaves differently on this entry
+// point, so migration stays deliberate. It never carries policy values.
+func warnLegacySchema(eff *config.Effective, entry, note string) {
+	if !eff.LegacySchema() {
+		return
+	}
+	slog.Warn("deprecated schema 1 policy accepted for migration; move to schemaVersion 2 (docs/config/reference.md carries the mapping)",
+		"entry", entry, "note", note)
+}
+
 // buildDeps resolves policy, credentials and the GitLab boundary for stdio.
+// The stdio entry point honors the stdio profile and, for migration, the
+// retired schema 1 layout (which predates profiles and resolves to stdio).
 func buildDeps(configPath string) (tools.Deps, error) {
 	eff, err := config.Load(configPath)
 	if err != nil {
 		return tools.Deps{}, err
 	}
-	tokenEnv := eff.File.Gitlab.TokenEnv
+	if !eff.LegacySchema() && eff.Profile != config.ProfileStdio {
+		return tools.Deps{}, fmt.Errorf("serve (stdio) requires profile: stdio; this policy declares %q", eff.Profile)
+	}
+	warnLegacySchema(eff, "serve (stdio)",
+		"connection.tokenEnv stays required and names the GitLab credential environment variable; migrate to profile stdio")
+	tokenEnv := eff.Connection.TokenEnv
 	if tokenEnv == "" {
-		return tools.Deps{}, errors.New("stdio requires gitlab.tokenEnv to name the GitLab credential environment variable")
+		return tools.Deps{}, errors.New("stdio requires connection.tokenEnv to name the GitLab credential environment variable")
 	}
 	token := os.Getenv(tokenEnv)
 	if token == "" {
@@ -217,23 +242,23 @@ func buildDeps(configPath string) (tools.Deps, error) {
 
 func newGitLabClient(eff *config.Effective, token string) (*gitlab.Client, error) {
 	var caCert []byte
-	if path := eff.File.Gitlab.CACertificate; path != "" {
+	if path := eff.Connection.CACertificate; path != "" {
 		var err error
 		if caCert, err = os.ReadFile(path); err != nil { //nolint:gosec // operator-configured path
 			return nil, fmt.Errorf("ca certificate: %w", err)
 		}
 	}
 	var proxy func(*http.Request) (*url.URL, error)
-	if proxyURL := eff.File.Gitlab.Proxy; proxyURL != "" {
+	if proxyURL := eff.Connection.Proxy; proxyURL != "" {
 		u, err := url.Parse(proxyURL)
 		if err != nil {
-			return nil, errors.New("gitlab.proxy must be a valid proxy URL")
+			return nil, errors.New("connection.proxy must be a valid proxy URL")
 		}
 		proxy = http.ProxyURL(u)
 	}
 	return gitlab.New(gitlab.Options{
-		Origin:     eff.File.Gitlab.Origin,
-		PathPrefix: eff.File.Gitlab.PathPrefix,
+		Origin:     eff.Connection.GitlabURL,
+		PathPrefix: eff.Connection.PathPrefix,
 		CACert:     caCert,
 		Token:      token,
 		Proxy:      proxy,
@@ -249,10 +274,12 @@ func newToolDeps(eff *config.Effective, client *gitlab.Client) tools.Deps {
 }
 
 // runValidate implements the preflight command: full policy validation and a
-// redacted effective-policy summary without any GitLab access.
+// redacted effective-policy summary without any GitLab access. Diagnostics
+// go to stderr; the summary goes to stdout so it stays redirectable.
 func runValidate(args []string) {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "path to the organization policy file (required)")
+	format := fs.String("format", "text", "summary format: text or json")
 	if err := fs.Parse(args); err != nil {
 		os.Exit(2)
 	}
@@ -260,12 +287,12 @@ func runValidate(args []string) {
 		fs.Usage()
 		os.Exit(2)
 	}
-	eff, err := config.Load(*cfgPath)
+	out, err := validateConfigured(*cfgPath, *format)
 	if err != nil {
 		slog.Error("policy validation failed", "err", err)
 		os.Exit(1)
 	}
-	fmt.Print(eff.Summarize().Render())
+	fmt.Print(out)
 }
 
 // runApprove implements the operator-only approval channel (GLM-10, ADR-0001):
@@ -351,7 +378,12 @@ func usage() {
   gitlab-mcp serve-local-review --help            approved-credential pipe and read-only stdio session
   gitlab-mcp serve-local-publish --help           approved-credential pipe and staged local publishing
   gitlab-mcp connect-local --socket <path>       connect Codex to an active workday
+  gitlab-mcp init --profile <p> --gitlab-url <url>
+                                                  print a minimal valid starter policy to stdout
+                                                  [--project <group/project>]... [--format yaml|json]
   gitlab-mcp validate --config <org-policy.yaml>  preflight policy validation
+                                                  [--format text|json]
+  gitlab-mcp doctor --config <org-policy.yaml>    offline policy intent, next steps, not-checked labels
   gitlab-mcp approve --store <dir> --id <req> --operator <name> --policy-revision <rev>
                                                   operator-only write approval (outside the agent)
   gitlab-mcp --version
