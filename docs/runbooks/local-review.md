@@ -142,8 +142,11 @@ of the publishing credential in Keychain and select **Allow Once**.
 Open Codex chats after the server reports that the workday is enabled.
 They share the approved credential through the private Docker socket.
 Each chat has its own write approvals. The server disconnects all chats
-at the eight-hour deadline. To end access earlier, press Ctrl-C in the
-terminal that started the workday, or run
+at the eight-hour deadline. After a workday restart, wait for the server to
+report that it is enabled, then reconnect the Codex MCP client. Each connector
+makes one connection attempt. Reconnect after a failed attempt or disconnect.
+To end access earlier, press Ctrl-C in the terminal that started the workday,
+or run
 `docker --context desktop-linux stop gitlab-mcp-workday`.
 The workday profile trusts the Mac login session and Docker daemon.
 [Workday decision](../arc42/adr/0006-local-workday-session.md)
