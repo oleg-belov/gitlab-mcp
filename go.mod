@@ -3,7 +3,7 @@ module github.com/oleg-belov/gitlab-mcp
 go 1.27.4
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 )
